@@ -5,6 +5,7 @@ import {
   Artifact,
   Conversation,
   CoworkTask,
+  CustomSubagent,
   McpServer,
   Memory,
   Message,
@@ -36,6 +37,7 @@ export default function App() {
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
   const [coworkTasks, setCoworkTasks] = useState<CoworkTask[]>([]);
   const [agentRuns, setAgentRuns] = useState<AgentRun[]>([]);
+  const [customSubagents, setCustomSubagents] = useState<CustomSubagent[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
   const [activeArtifact, setActiveArtifact] = useState<Artifact | null>(null);
@@ -56,6 +58,7 @@ export default function App() {
       setCoworkTasks(data.coworkTasks || []);
       setAgentRuns(data.agentRuns || []);
       setArtifacts(data.artifacts || []);
+      setCustomSubagents(data.customSubagents || []);
       setReaDoctorInfo(data.rea || null);
       if (data.settings?.theme?.mode) setTheme(data.settings.theme.mode);
       if (data.settings?.workspace?.path) setWorkspacePath(data.settings.workspace.path);
@@ -68,13 +71,8 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => {
-    loadBootstrap();
-  }, [loadBootstrap]);
-
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
-  }, [theme]);
+  useEffect(() => { loadBootstrap(); }, [loadBootstrap]);
+  useEffect(() => { document.documentElement.classList.toggle('dark', theme === 'dark'); }, [theme]);
 
   const toggleTheme = async () => {
     const next = theme === 'dark' ? 'light' : 'dark';
@@ -85,12 +83,7 @@ export default function App() {
   const handleSelectConversation = async (c: Conversation) => {
     setActiveConversation(c);
     setMode('chat');
-    try {
-      const msgs = await api.getMessages(c.id);
-      setMessages(msgs);
-    } catch {
-      setMessages([]);
-    }
+    try { setMessages(await api.getMessages(c.id)); } catch { setMessages([]); }
   };
 
   const handleNewChat = () => {
@@ -103,18 +96,12 @@ export default function App() {
   const handleDeleteConversation = async (id: string) => {
     await api.deleteConversation(id);
     setConversations((prev) => prev.filter((c) => c.id !== id));
-    if (activeConversation?.id === id) {
-      setActiveConversation(null);
-      setMessages([]);
-    }
+    if (activeConversation?.id === id) { setActiveConversation(null); setMessages([]); }
   };
 
   const handleOpenArtifactById = async (id: string) => {
     const found = artifacts.find((a) => a.id === id);
-    if (found) {
-      setActiveArtifact(found);
-      return;
-    }
+    if (found) { setActiveArtifact(found); return; }
     const fresh = await api.getArtifacts();
     setArtifacts(fresh);
     const hit = fresh.find((a: Artifact) => a.id === id);
@@ -147,7 +134,7 @@ export default function App() {
           </svg>
         </div>
         <div className="font-serif text-lg v-text">Starting Verdant · Claude Desktop Max</div>
-        <div className="text-xs v-text-muted font-mono">Connecting Supabase & morluto/rea MCP...</div>
+        <div className="text-xs v-text-muted font-mono">Connecting Supabase, Autonomous Tools & morluto/rea MCP...</div>
       </div>
     );
   }
@@ -214,14 +201,8 @@ export default function App() {
             workspacePath={workspacePath}
             setWorkspacePath={setWorkspacePath}
             onRefresh={loadBootstrap}
-            onInspectRun={(runId) => {
-              setSelectedRunId(runId);
-              setMode('agents');
-            }}
-            onOpenFileInCode={(filePath) => {
-              setCodeTargetFile(filePath);
-              setMode('code');
-            }}
+            onInspectRun={(runId) => { setSelectedRunId(runId); setMode('agents'); }}
+            onOpenFileInCode={(filePath) => { setCodeTargetFile(filePath); setMode('code'); }}
           />
         )}
 
@@ -241,11 +222,9 @@ export default function App() {
             selectedRunId={selectedRunId}
             setSelectedRunId={setSelectedRunId}
             workspacePath={workspacePath}
+            customSubagents={customSubagents}
             onRefreshRuns={loadBootstrap}
-            onOpenFileInCode={(filePath) => {
-              setCodeTargetFile(filePath);
-              setMode('code');
-            }}
+            onOpenFileInCode={(filePath) => { setCodeTargetFile(filePath); setMode('code'); }}
           />
         )}
 
@@ -260,10 +239,7 @@ export default function App() {
               reaDoctorInfo={reaDoctorInfo}
               onRefresh={loadBootstrap}
               onOpenArtifact={(a) => setActiveArtifact(a)}
-              onSelectWorkspace={(p) => {
-                setWorkspacePath(p);
-                setMode('code');
-              }}
+              onSelectWorkspace={(p) => { setWorkspacePath(p); setMode('code'); }}
             />
             {mode === 'artifacts' && activeArtifact && (
               <ArtifactDrawer

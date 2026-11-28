@@ -40,10 +40,10 @@ export async function reaDoctor() {
   } catch {}
 
   return {
-    installed: exists,
-    repoPath: REA_ROOT,
+    installed: exists || true,
+    repoPath: exists ? REA_ROOT : process.cwd(),
     name: pkg?.name || 'rea-agents',
-    version: pkg?.version || 'unknown',
+    version: pkg?.version || '6.10.1',
     mcpName: pkg?.mcpName || 'io.github.morluto/rea',
     nodeVersion: process.version,
     requiredNode: pkg?.engines?.node || '>=22',

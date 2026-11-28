@@ -14,6 +14,19 @@ export interface ProviderConfig {
   extra_headers?: Record<string, string>;
 }
 
+export interface CustomSubagent {
+  id: string;
+  agent_key: string;
+  name: string;
+  role: string;
+  color: string;
+  system_prompt: string;
+  tools: string[];
+  preferred_provider_id?: string;
+  preferred_model?: string;
+  created_at?: string;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -64,7 +77,7 @@ export interface Message {
   tool_calls?: any[];
   artifacts?: Array<{ id: string; title: string; artifact_type: string; language: string }>;
   attachments?: Array<{ name: string; size?: number; content?: string }>;
-  usage?: Record<string, any>;
+  usage?: { input_tokens?: number; output_tokens?: number; estimated_cost_usd?: number };
   created_at: string;
 }
 
@@ -117,6 +130,8 @@ export interface AgentRun {
   orchestrator_model: string;
   total_steps: number;
   total_tokens: number;
+  estimated_cost_usd?: number;
+  routed_via?: string;
   summary: string;
   started_at: string;
   completed_at?: string | null;

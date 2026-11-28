@@ -22,6 +22,14 @@ export const api = {
   testProvider: (id: string, draft?: any) => req(`/api/providers/${id}/test`, { method: 'POST', body: JSON.stringify(draft || {}) }),
   detectLocalGateways: () => req('/api/providers/detect-local'),
 
+  // Custom Subagents
+  listCustomSubagents: () => req('/api/custom-subagents'),
+  createCustomSubagent: (data: any) => req('/api/custom-subagents', { method: 'POST', body: JSON.stringify(data) }),
+  deleteCustomSubagent: (id: string) => req(`/api/custom-subagents/${id}`, { method: 'DELETE' }),
+
+  // Live Browser Subagent
+  visitUrl: (url: string) => req('/api/browser/visit', { method: 'POST', body: JSON.stringify({ url }) }),
+
   // Projects
   createProject: (data: any) => req('/api/projects', { method: 'POST', body: JSON.stringify(data) }),
   updateProject: (id: string, data: any) => req(`/api/projects/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
@@ -77,9 +85,6 @@ export const api = {
     req('/api/rea/evidence', { method: 'POST', body: JSON.stringify({ filePath, startLine, endLine, claim }) }),
 };
 
-/**
- * SSE stream helper for POST /api/chat/stream
- */
 export async function streamChat(
   payload: Record<string, any>,
   handlers: {
@@ -118,10 +123,7 @@ export async function streamChat(
 
     for (const raw of lines) {
       const line = raw.trim();
-      if (!line) {
-        currentEvent = 'message';
-        continue;
-      }
+      if (!line) { currentEvent = 'message'; continue; }
       if (line.startsWith('event:')) {
         currentEvent = line.slice(6).trim();
       } else if (line.startsWith('data:')) {

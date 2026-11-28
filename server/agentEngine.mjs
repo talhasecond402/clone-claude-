@@ -8,15 +8,15 @@ import {
   runShellCommand,
   getGitInfo,
 } from './tools.mjs';
-import { reaInspectApplication, reaDoctor, reaCaptureEvidence } from './reaBridge.mjs';
-import { completeWithProvider } from './providers.mjs';
+import { reaInspectApplication, reaCaptureEvidence } from './reaBridge.mjs';
+import { visitWebPage, pickDefaultBrowseUrl } from './browserAgent.mjs';
+import { completeWithProvider, estimateCostUsd, executeAgentTool } from './providers.mjs';
 import path from 'path';
 
-// Live SSE subscribers per runId and global feed
-const runSubscribers = new Map(); // runId -> Set<res>
-const globalSubscribers = new Set(); // Set<res>
-const runControl = new Map(); // runId -> { paused: boolean, resumeWaiters: [] }
-const pendingApprovals = new Map(); // stepId -> { resolve, runId, step }
+const runSubscribers = new Map();
+const globalSubscribers = new Set();
+const runControl = new Map();
+const pendingApprovals = new Map();
 
 export function subscribeToRun(runId, res) {
   if (!runSubscribers.has(runId)) runSubscribers.set(runId, new Set());
@@ -39,9 +39,7 @@ function emit(runId, event, payload) {
   const frame = `event: ${event}\ndata: ${JSON.stringify({ runId, event, timestamp: new Date().toISOString(), ...payload })}\n\n`;
   const subs = runSubscribers.get(runId);
   if (subs) {
-    for (const res of subs) {
-      try { res.write(frame); } catch {}
-    }
+    for (const res of subs) { try { res.write(frame); } catch {} }
   }
   for (const res of globalSubscribers) {
     try { res.write(frame); } catch {}
@@ -61,10 +59,7 @@ export function resumeRun(runId) {
   const ctrl = runControl.get(runId);
   if (ctrl) {
     ctrl.paused = false;
-    while (ctrl.resumeWaiters.length) {
-      const fn = ctrl.resumeWaiters.shift();
-      fn();
-    }
+    while (ctrl.resumeWaiters.length) { ctrl.resumeWaiters.shift()(); }
   }
   emit(runId, 'run_resumed', { status: 'running' });
   if (supabase) supabase.from('agent_runs').update({ status: 'running' }).eq('id', runId).then(() => {});
@@ -90,18 +85,19 @@ export function resolveApproval(stepId, approved, approveAll = false) {
 export function listPendingApprovals(runId = null) {
   const items = [];
   for (const [stepId, val] of pendingApprovals.entries()) {
-    if (!runId || val.runId === runId) {
-      items.push({ stepId, runId: val.runId, step: val.step });
-    }
+    if (!runId || val.runId === runId) items.push({ stepId, runId: val.runId, step: val.step });
   }
   return items;
 }
 
 class RunRecorder {
-  constructor(runId, routedVia = 'Verdant Multi-Agent Engine') {
+  constructor(runId, provider, model, routedVia = 'Verdant Multi-Agent Engine') {
     this.runId = runId;
+    this.provider = provider;
+    this.model = model;
     this.stepIndex = 0;
     this.totalTokens = 0;
+    this.totalCostUsd = 0;
     this.routedVia = routedVia;
     this.autoApproved = false;
   }
@@ -122,17 +118,13 @@ class RunRecorder {
       steps_count: 0,
       started_at: new Date().toISOString(),
     };
-    if (supabase) {
-      await supabase.from('agent_nodes').upsert(node, { onConflict: 'run_id,agent_key' });
-    }
+    if (supabase) await supabase.from('agent_nodes').upsert(node, { onConflict: 'run_id,agent_key' });
     emit(this.runId, 'agent_spawned', { node });
     return node;
   }
 
   async updateAgent(agentKey, patch) {
-    if (supabase) {
-      await supabase.from('agent_nodes').update(patch).eq('run_id', this.runId).eq('agent_key', agentKey);
-    }
+    if (supabase) await supabase.from('agent_nodes').update(patch).eq('run_id', this.runId).eq('agent_key', agentKey);
     emit(this.runId, 'agent_updated', { agent_key: agentKey, patch });
   }
 
@@ -171,9 +163,7 @@ class RunRecorder {
       created_at: new Date().toISOString(),
     };
 
-    if (supabase) {
-      await supabase.from('agent_steps').insert(stepRecord);
-    }
+    if (supabase) await supabase.from('agent_steps').insert(stepRecord);
 
     await this.updateAgent(agentKey, {
       status: requiresApproval && !this.autoApproved ? 'waiting' : 'running',
@@ -182,7 +172,6 @@ class RunRecorder {
     });
     emit(this.runId, 'step_started', { step: stepRecord });
 
-    // Human-in-the-loop approval gate (used by Cowork & safe edits)
     if (requiresApproval && !this.autoApproved) {
       emit(this.runId, 'approval_required', { step: stepRecord });
       const decision = await new Promise((resolve) => {
@@ -190,11 +179,7 @@ class RunRecorder {
       });
       if (decision.approveAll) this.autoApproved = true;
       if (!decision.approved) {
-        const deniedPatch = {
-          status: 'denied',
-          duration_ms: Date.now() - started,
-          output_data: { message: 'Action denied by user approval gate.' },
-        };
+        const deniedPatch = { status: 'denied', duration_ms: Date.now() - started, output_data: { message: 'Action denied by user approval gate.' } };
         if (supabase) await supabase.from('agent_steps').update(deniedPatch).eq('id', stepId);
         emit(this.runId, 'step_completed', { step: { ...stepRecord, ...deniedPatch } });
         return { denied: true };
@@ -205,8 +190,10 @@ class RunRecorder {
     try {
       const result = executor ? await executor() : { ok: true };
       const durationMs = Date.now() - started;
-      const tokens = result?.tokens || Math.max(25, Math.ceil(JSON.stringify(result || {}).length / 6));
+      const tokens = result?.tokens || Math.max(30, Math.ceil(JSON.stringify(result || {}).length / 6));
+      const stepCost = estimateCostUsd(this.provider, this.model, Math.floor(tokens * 0.6), Math.ceil(tokens * 0.4));
       this.totalTokens += tokens;
+      this.totalCostUsd = Number((this.totalCostUsd + stepCost).toFixed(6));
 
       const completedPatch = {
         status: 'completed',
@@ -223,17 +210,18 @@ class RunRecorder {
         await supabase.from('agent_runs').update({
           total_steps: this.stepIndex,
           total_tokens: this.totalTokens,
+          estimated_cost_usd: this.totalCostUsd,
+          routed_via: completedPatch.routed_via,
         }).eq('id', this.runId);
       }
 
-      emit(this.runId, 'step_completed', { step: { ...stepRecord, ...completedPatch } });
+      emit(this.runId, 'step_completed', {
+        step: { ...stepRecord, ...completedPatch },
+        totals: { totalSteps: this.stepIndex, totalTokens: this.totalTokens, estimatedCostUsd: this.totalCostUsd },
+      });
       return result;
     } catch (err) {
-      const errPatch = {
-        status: 'error',
-        duration_ms: Date.now() - started,
-        output_data: { error: err.message },
-      };
+      const errPatch = { status: 'error', duration_ms: Date.now() - started, output_data: { error: err.message } };
       if (supabase) await supabase.from('agent_steps').update(errPatch).eq('id', stepId);
       emit(this.runId, 'step_completed', { step: { ...stepRecord, ...errPatch } });
       return { error: err.message };
@@ -243,25 +231,31 @@ class RunRecorder {
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/**
- * Launch a FULL Multi-Agent Swarm Run where Orchestrator + Subagents actually explore files,
- * run REA inspections, inspect code, execute shell commands, write deliverables, and stream
- * EVERY step live to the Multi-Agent Inspector!
- */
 export async function launchMultiAgentRun({
   title,
   mission,
   mode = 'agents',
   workspacePath = '/home/user/workspace',
   targetInspectPath = '/home/user/rea',
+  browseUrl = '',
   provider = null,
   model = 'auto',
   autonomyMode = 'autonomous',
-  roster = ['orchestrator', 'explorer', 'rea_analyst', 'coder', 'verifier', 'reviewer'],
+  roster = ['orchestrator', 'explorer', 'browser_agent', 'rea_analyst', 'coder', 'verifier', 'reviewer'],
+  customAgentKeys = [],
   coworkTaskId = null,
   conversationId = null,
+  syncWait = false,
 }) {
   const runId = uuidv4();
+  const isVercel = process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
+  const effectiveWorkspace = isVercel ? process.cwd() : workspacePath;
+  const effectiveTarget = isVercel ? process.cwd() : targetInspectPath;
+
+  const routedLabel = provider && provider.kind !== 'local_engine'
+    ? `${provider.name} · ${model || provider.default_model}`
+    : 'Verdant Multi-Agent Engine ($0.00)';
+
   const runRow = {
     id: runId,
     conversation_id: conversationId,
@@ -269,30 +263,34 @@ export async function launchMultiAgentRun({
     mission,
     mode,
     status: 'running',
-    workspace_path: workspacePath,
+    workspace_path: effectiveWorkspace,
     orchestrator_model: model || provider?.default_model || 'verdant-max-local',
     total_steps: 0,
     total_tokens: 0,
+    estimated_cost_usd: 0,
+    routed_via: routedLabel,
     summary: '',
     started_at: new Date().toISOString(),
   };
 
-  if (supabase) {
-    await supabase.from('agent_runs').insert(runRow);
-  }
+  if (supabase) await supabase.from('agent_runs').insert(runRow);
   runControl.set(runId, { paused: false, resumeWaiters: [] });
   emit(runId, 'run_started', { run: runRow });
 
-  // Execute asynchronously so HTTP response returns runId immediately and frontend subscribes to SSE!
-  (async () => {
-    const routedLabel = provider && provider.kind !== 'local_engine'
-      ? `${provider.name} · ${model || provider.default_model}`
-      : 'Verdant Multi-Agent Engine';
-    const rec = new RunRecorder(runId, routedLabel);
+  const executeRun = async () => {
+    const rec = new RunRecorder(runId, provider, runRow.orchestrator_model, routedLabel);
     const filesTouched = [];
+    const delay = (ms) => (isVercel ? Promise.resolve() : pause(ms));
 
     try {
-      // 1. Spawn Lead Orchestrator
+      // Load any Custom Subagents selected from Supabase
+      let customAgents = [];
+      if (supabase && customAgentKeys.length > 0) {
+        const { data } = await supabase.from('custom_subagents').select('*').in('agent_key', customAgentKeys);
+        customAgents = data || [];
+      }
+
+      // 1. Lead Orchestrator
       await rec.spawnAgent({
         agentKey: 'orchestrator',
         parentAgentKey: null,
@@ -305,56 +303,45 @@ export async function launchMultiAgentRun({
       await rec.recordStep({
         agentKey: 'orchestrator',
         actionType: 'plan',
-        title: 'Decomposing mission & planning subagent topology',
-        targetLocation: workspacePath,
-        openedResource: `Mission Brief (${roster.length} agents)`,
-        reasoning: `Breaking down "${mission}" into parallelizable exploration, REA static analysis, build/edit, and verification workstreams.`,
-        inputData: { mission, workspacePath, targetInspectPath, roster },
+        title: 'Decomposing mission & planning multi-agent topology',
+        targetLocation: effectiveWorkspace,
+        openedResource: `Mission Plan (${roster.length + customAgents.length} agents)`,
+        reasoning: `Orchestrating "${mission}" across specialist subagents with live step & resource tracking.`,
+        inputData: { mission, workspacePath: effectiveWorkspace, targetInspectPath: effectiveTarget, roster, customAgents: customAgents.map((c) => c.agent_key) },
         executor: async () => {
-          await pause(450);
+          await delay(320);
           const llmPlan = await completeWithProvider(
             provider,
             model,
             'You are a concise multi-agent orchestrator. Return a crisp 4-bullet execution plan.',
-            `Mission: ${mission}\nWorkspace: ${workspacePath}\nREA Target: ${targetInspectPath}`,
+            `Mission: ${mission}\nWorkspace: ${effectiveWorkspace}\nTarget: ${effectiveTarget}`,
           );
           return {
             routedVia: llmPlan?.routedVia || routedLabel,
             outputData: {
               plan: llmPlan?.text || [
-                '1. Explorer navigates workspace & target repositories, reads manifests and source entrypoints.',
-                '2. REA Analyst runs static JS/Electron/IPC inspection on target codebase and captures SHA-256 evidence.',
-                '3. Coder synthesizes report/code artifact inside active workspace with unified diff verification.',
-                '4. Verifier runs shell checks & validates files; Reviewer compiles executive summary.',
+                '1. Explorer maps workspace files, manifests, and code symbols.',
+                '2. Web Browser Agent visits live documentation/URLs, renders HTML page snapshots & follows discovered links.',
+                '3. REA Analyst runs static JS/Electron/IPC inspection and captures SHA-256 evidence.',
+                '4. Coder writes verified deliverable with unified diff; Verifier checks shell/git; Reviewer audits trace.',
               ].join('\n'),
-              delegations: roster.filter((r) => r !== 'orchestrator'),
+              delegations: [...roster.filter((r) => r !== 'orchestrator'), ...customAgents.map((c) => c.agent_key)],
             },
           };
         },
       });
 
-      // Helper to update Cowork task plan progress if triggered by Cowork
-      const updateCowork = async (patch) => {
-        if (coworkTaskId && supabase) {
-          await supabase.from('cowork_tasks').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', coworkTaskId);
-        }
-      };
-
-      // 2. Spawn Explorer Subagent
+      // 2. Workspace Explorer Subagent
       let treeData = null;
-      let sampleFileRead = null;
       if (roster.includes('explorer')) {
         await rec.recordStep({
           agentKey: 'orchestrator',
           actionType: 'delegate',
-          title: 'Delegating repository & workspace discovery → Explorer Subagent',
-          targetLocation: workspacePath,
+          title: 'Delegating filesystem & symbol discovery → Workspace Explorer',
+          targetLocation: effectiveWorkspace,
           openedResource: 'subagent://explorer',
-          reasoning: 'Need ground-truth directory structure, manifest files, and live source files before writing anything.',
-          executor: async () => {
-            await pause(260);
-            return { outputData: { delegatedTo: 'explorer', directories: [workspacePath, targetInspectPath] } };
-          },
+          reasoning: 'Collecting ground-truth directory contents and manifests.',
+          executor: async () => { await delay(180); return { outputData: { delegatedTo: 'explorer', paths: [effectiveWorkspace, effectiveTarget] } }; },
         });
 
         await rec.spawnAgent({
@@ -369,54 +356,34 @@ export async function launchMultiAgentRun({
         await rec.recordStep({
           agentKey: 'explorer',
           actionType: 'navigate',
-          title: `Navigating directory ${workspacePath}`,
-          targetLocation: workspacePath,
-          openedResource: `${workspacePath}/`,
-          reasoning: 'Scanning workspace files to map existing assets and source modules.',
+          title: `Navigating directory ${effectiveWorkspace}`,
+          targetLocation: effectiveWorkspace,
+          openedResource: `${effectiveWorkspace}/`,
+          reasoning: 'Mapping folders and source files in active workspace.',
           executor: async () => {
-            await pause(350);
-            treeData = await listDirectoryTree(workspacePath, 2);
-            return {
-              outputData: {
-                kind: 'directory',
-                path: treeData.path,
-                entries: (treeData.children || []).map((c) => ({ name: c.name, type: c.type, size: c.size || 0 })),
-              },
-            };
+            await delay(260);
+            treeData = await listDirectoryTree(effectiveWorkspace, 2);
+            return { outputData: { kind: 'directory', path: treeData.path, entries: (treeData.children || []).map((c) => ({ name: c.name, type: c.type, size: c.size || 0 })) } };
           },
         });
 
-        // Pick a real file to open & read
-        const candidateFile = targetInspectPath === '/home/user/rea'
-          ? '/home/user/rea/package.json'
-          : path.join(workspacePath, 'README.md');
-
+        const candidateFile = path.join(effectiveTarget, 'package.json');
         await rec.recordStep({
           agentKey: 'explorer',
           actionType: 'open_file',
-          title: `Opening ${path.basename(candidateFile)} (lines 1–65)`,
-          targetLocation: `${candidateFile}:1-65`,
+          title: `Opening ${path.basename(candidateFile)} (L1–L60)`,
+          targetLocation: `${candidateFile}:1-60`,
           openedResource: candidateFile,
-          reasoning: 'Reading manifest/documentation to extract project identity, scripts, and dependencies.',
+          reasoning: 'Inspecting package manifest, scripts, and dependencies.',
           executor: async () => {
-            await pause(380);
-            try {
-              sampleFileRead = await readWorkspaceFile(candidateFile, 1, 65);
-            } catch {
-              sampleFileRead = await readWorkspaceFile('/home/user/workspace/src/demo-app.js', 1, 65);
-            }
+            await delay(260);
+            let f;
+            try { f = await readWorkspaceFile(candidateFile, 1, 60); }
+            catch { f = await readWorkspaceFile(path.join(effectiveWorkspace, 'README.md'), 1, 60); }
             return {
-              openedResource: sampleFileRead.path,
-              targetLocation: `${sampleFileRead.path}:${sampleFileRead.startLine}-${sampleFileRead.endLine}`,
-              outputData: {
-                kind: 'file',
-                path: sampleFileRead.path,
-                language: sampleFileRead.ext || 'text',
-                startLine: sampleFileRead.startLine,
-                endLine: sampleFileRead.endLine,
-                totalLines: sampleFileRead.totalLines,
-                excerpt: sampleFileRead.excerpt,
-              },
+              openedResource: f.path,
+              targetLocation: `${f.path}:${f.startLine}-${f.endLine}`,
+              outputData: { kind: 'file', path: f.path, language: f.ext || 'json', startLine: f.startLine, endLine: f.endLine, totalLines: f.totalLines, excerpt: f.excerpt },
             };
           },
         });
@@ -424,43 +391,113 @@ export async function launchMultiAgentRun({
         await rec.recordStep({
           agentKey: 'explorer',
           actionType: 'search',
-          title: 'Searching symbols & MCP/Electron patterns',
-          targetLocation: targetInspectPath,
-          openedResource: `grep://mcp|ipc|ToolFamily @ ${targetInspectPath}`,
-          reasoning: 'Locating high-signal entrypoints and architecture boundaries.',
+          title: 'Searching high-signal symbols & boundaries',
+          targetLocation: effectiveTarget,
+          openedResource: `grep://TOOL_FAMILY|export @ ${effectiveTarget}`,
+          reasoning: 'Pinpointing architectural modules and public exports.',
           executor: async () => {
-            await pause(350);
-            const hits = await searchCodebase(targetInspectPath, 'TOOL_FAMILY', 15);
-            const fallbackHits = hits.count > 0 ? hits : await searchCodebase(workspacePath, 'export', 15);
+            await delay(240);
+            let hits = await searchCodebase(effectiveTarget, 'TOOL_FAMILY', 12);
+            if (!hits.count) hits = await searchCodebase(effectiveWorkspace, 'export', 12);
+            return { outputData: { kind: 'search', query: hits.query, count: hits.count, matches: hits.matches.slice(0, 10) } };
+          },
+        });
+
+        await rec.updateAgent('explorer', { status: 'completed', current_action: 'Handoff delivered', completed_at: new Date().toISOString() });
+      }
+
+      // 3. Web Browser Preview Subagent (UPGRADE 2!)
+      let browsedPages = [];
+      if (roster.includes('browser_agent')) {
+        const primaryUrl = browseUrl?.trim() || pickDefaultBrowseUrl(mission);
+
+        await rec.recordStep({
+          agentKey: 'orchestrator',
+          actionType: 'delegate',
+          title: `Delegating live web research → Web Browser Agent (${primaryUrl})`,
+          targetLocation: primaryUrl,
+          openedResource: `subagent://browser_agent`,
+          reasoning: 'Opening target web page to capture live DOM snapshot, headings, and documentation links.',
+          executor: async () => { await delay(180); return { outputData: { delegatedTo: 'browser_agent', startUrl: primaryUrl } }; },
+        });
+
+        await rec.spawnAgent({
+          agentKey: 'browser_agent',
+          parentAgentKey: 'orchestrator',
+          name: 'Web Browser Agent',
+          role: 'Live URL Navigator & Snapshotter',
+          color: '#0ea5e9',
+          model: runRow.orchestrator_model,
+        });
+
+        let firstPage = null;
+        await rec.recordStep({
+          agentKey: 'browser_agent',
+          actionType: 'web_fetch',
+          title: `Opening ${primaryUrl}`,
+          targetLocation: primaryUrl,
+          openedResource: `🌐 ${primaryUrl}`,
+          reasoning: 'Navigating headless HTTP browser to capture live visual snapshot, headings, and clickable links.',
+          executor: async () => {
+            await delay(250);
+            firstPage = await visitWebPage(primaryUrl, 9000);
+            browsedPages.push(firstPage);
             return {
-              outputData: {
-                kind: 'search',
-                query: fallbackHits.query,
-                count: fallbackHits.count,
-                matches: fallbackHits.matches.slice(0, 10),
-              },
+              targetLocation: firstPage.finalUrl,
+              openedResource: `🌐 ${firstPage.title} (${firstPage.finalUrl})`,
+              outputData: firstPage,
             };
           },
         });
 
-        await rec.updateAgent('explorer', { status: 'completed', current_action: 'Handoff sent to Orchestrator', completed_at: new Date().toISOString() });
+        // Follow a relevant discovered link on the same domain for a real 2nd hop!
+        if (firstPage && firstPage.links?.length > 0) {
+          const primaryHost = new URL(firstPage.finalUrl).hostname;
+          const nextLink =
+            firstPage.links.find((l) => l.href !== firstPage.finalUrl && l.href.includes(primaryHost) && /guide|doc|showcase|start|readme|model/i.test(l.href + ' ' + l.text)) ||
+            firstPage.links.find((l) => l.href !== firstPage.finalUrl && l.href.includes(primaryHost));
+
+          if (nextLink) {
+            await rec.recordStep({
+              agentKey: 'browser_agent',
+              actionType: 'web_fetch',
+              title: `Clicking link → "${nextLink.text.slice(0, 38)}"`,
+              targetLocation: nextLink.href,
+              openedResource: `🌐 ${nextLink.href}`,
+              reasoning: `Following discovered link "${nextLink.text}" from ${firstPage.title} to gather deeper technical details.`,
+              executor: async () => {
+                await delay(250);
+                const page2 = await visitWebPage(nextLink.href, 9000);
+                browsedPages.push(page2);
+                return {
+                  targetLocation: page2.finalUrl,
+                  openedResource: `🌐 ${page2.title} (${page2.finalUrl})`,
+                  outputData: page2,
+                };
+              },
+            });
+          }
+        }
+
+        await rec.updateAgent('browser_agent', {
+          status: 'completed',
+          current_action: `Captured ${browsedPages.length} live page snapshot(s)`,
+          completed_at: new Date().toISOString(),
+        });
       }
 
-      // 3. Spawn REA Reverse-Engineering Analyst Subagent
+      // 4. REA Reverse-Engineering Analyst Subagent
       let reaReport = null;
       let reaEv = null;
       if (roster.includes('rea_analyst')) {
         await rec.recordStep({
           agentKey: 'orchestrator',
           actionType: 'delegate',
-          title: 'Delegating deep static & MCP inspection → REA Analyst',
-          targetLocation: targetInspectPath,
+          title: 'Delegating static & MCP boundary inspection → REA Analyst',
+          targetLocation: effectiveTarget,
           openedResource: 'subagent://rea_analyst · mcp://rea',
-          reasoning: 'Invoking morluto/rea static analyzer to map module graph, Electron/MCP boundaries, and SHA-256 evidence.',
-          executor: async () => {
-            await pause(220);
-            return { outputData: { delegatedTo: 'rea_analyst', mcpServer: 'rea', target: targetInspectPath } };
-          },
+          reasoning: 'Tracing JS/Electron/MCP boundaries and recording SHA-256 evidence.',
+          executor: async () => { await delay(160); return { outputData: { delegatedTo: 'rea_analyst', target: effectiveTarget } }; },
         });
 
         await rec.spawnAgent({
@@ -475,20 +512,20 @@ export async function launchMultiAgentRun({
         await rec.recordStep({
           agentKey: 'rea_analyst',
           actionType: 'rea_inspect',
-          title: `Running rea:analyze-javascript-application on ${path.basename(targetInspectPath)}`,
-          targetLocation: targetInspectPath,
-          openedResource: `mcp://rea/analyze-javascript-application`,
-          reasoning: 'Scanning modules, import graph, IPC/MCP boundaries, native binaries, and HTTP endpoints.',
+          title: `Running rea:analyze-javascript-application on ${path.basename(effectiveTarget)}`,
+          targetLocation: effectiveTarget,
+          openedResource: 'mcp://rea/analyze-javascript-application',
+          reasoning: 'Indexing modules, Electron IPC hooks, MCP tool registrations, and endpoints.',
           executor: async () => {
-            await pause(480);
-            reaReport = await reaInspectApplication(targetInspectPath);
+            await delay(300);
+            reaReport = await reaInspectApplication(effectiveTarget);
             return {
               outputData: {
                 kind: 'rea',
                 summary: reaReport.summary,
                 manifest: reaReport.manifest,
                 topImports: reaReport.topImports.slice(0, 10),
-                boundaries: reaReport.boundaries.slice(0, 10),
+                boundaries: reaReport.boundaries.slice(0, 12),
                 evidence: reaReport.evidence.slice(0, 8),
                 durationMs: reaReport.durationMs,
               },
@@ -499,57 +536,78 @@ export async function launchMultiAgentRun({
         await rec.recordStep({
           agentKey: 'rea_analyst',
           actionType: 'open_file',
-          title: 'Capturing SHA-256 verified REA evidence record',
-          targetLocation: '/home/user/rea/src/contracts/toolFamilyIds.ts:1-35',
-          openedResource: '/home/user/rea/src/contracts/toolFamilyIds.ts',
-          reasoning: 'Pinning exact canonical tool family registry lines with cryptographic SHA-256 provenance.',
+          title: 'Capturing SHA-256 verified evidence segment',
+          targetLocation: `${effectiveTarget} (evidence)`,
+          openedResource: 'mcp://rea/capture-evidence',
+          reasoning: 'Hashing canonical source lines for reproducible audit evidence.',
           executor: async () => {
-            await pause(320);
+            await delay(220);
             try {
-              reaEv = await reaCaptureEvidence(
-                '/home/user/rea/src/contracts/toolFamilyIds.ts',
-                1,
-                35,
-                'Canonical 19 published REA MCP tool families',
-              );
+              reaEv = await reaCaptureEvidence('/home/user/rea/src/contracts/toolFamilyIds.ts', 1, 35, 'Canonical 19 published REA MCP tool families');
             } catch {
-              reaEv = await reaCaptureEvidence('/home/user/workspace/src/demo-app.js', 1, 25, 'Workspace module evidence');
+              reaEv = await reaCaptureEvidence(path.join(effectiveTarget, 'package.json'), 1, 35, 'Application manifest evidence');
             }
             return {
               openedResource: reaEv.file,
-              outputData: {
-                kind: 'file',
-                path: reaEv.file,
-                language: 'ts',
-                startLine: reaEv.range.startLine,
-                endLine: reaEv.range.endLine,
-                sha256: reaEv.sha256,
-                claim: reaEv.claim,
-                excerpt: reaEv.excerpt,
-              },
+              targetLocation: `${reaEv.file}:${reaEv.range.startLine}-${reaEv.range.endLine}`,
+              outputData: { kind: 'file', path: reaEv.file, language: 'ts', startLine: reaEv.range.startLine, endLine: reaEv.range.endLine, sha256: reaEv.sha256, claim: reaEv.claim, excerpt: reaEv.excerpt },
             };
           },
         });
 
-        await rec.updateAgent('rea_analyst', { status: 'completed', current_action: 'Evidence package delivered', completed_at: new Date().toISOString() });
+        await rec.updateAgent('rea_analyst', { status: 'completed', current_action: 'Evidence delivered', completed_at: new Date().toISOString() });
       }
 
-      // 4. Spawn Coder / Builder Subagent (writes a real report/artifact file to workspace!)
-      let writtenArtifactPath = '';
-      if (roster.includes('coder')) {
+      // 5. Any User-Built Custom Subagents (UPGRADE 3!)
+      for (const ca of customAgents) {
+        await rec.spawnAgent({
+          agentKey: ca.agent_key,
+          parentAgentKey: 'orchestrator',
+          name: ca.name,
+          role: ca.role,
+          color: ca.color || '#a855f7',
+          model: ca.preferred_model || runRow.orchestrator_model,
+        });
+
+        const assignedTools = Array.isArray(ca.tools) ? ca.tools : ['search_code'];
+        const firstTool = assignedTools[0] || 'search_code';
+
         await rec.recordStep({
-          agentKey: 'orchestrator',
-          actionType: 'delegate',
-          title: 'Delegating deliverable generation → Coder & Builder',
-          targetLocation: workspacePath,
-          openedResource: 'subagent://coder',
-          reasoning: 'Building concrete workspace artifact summarizing live exploration & REA evidence.',
+          agentKey: ca.agent_key,
+          actionType: firstTool === 'web_browse' ? 'web_fetch' : firstTool === 'rea_inspect_app' ? 'rea_inspect' : 'search',
+          title: `Custom agent "${ca.name}" running ${firstTool}`,
+          targetLocation: firstTool === 'web_browse' ? pickDefaultBrowseUrl(mission) : effectiveTarget,
+          openedResource: `custom-agent://${ca.agent_key}/${firstTool}`,
+          reasoning: ca.system_prompt || `Executing specialist workflow for ${ca.role}.`,
           executor: async () => {
-            await pause(220);
-            return { outputData: { delegatedTo: 'coder', outputDir: workspacePath } };
+            await delay(280);
+            let toolArgs = { path: effectiveTarget, query: 'export' };
+            if (firstTool === 'web_browse') toolArgs = { url: pickDefaultBrowseUrl(mission) };
+            else if (firstTool === 'rea_inspect_app') toolArgs = { target_path: effectiveTarget };
+            else if (firstTool === 'list_directory') toolArgs = { path: effectiveWorkspace };
+            else if (firstTool === 'run_terminal') toolArgs = { command: 'ls -la', cwd: effectiveWorkspace };
+            const res = await executeAgentTool(firstTool, toolArgs, effectiveWorkspace);
+            const llmNote = await completeWithProvider(
+              provider,
+              ca.preferred_model || model,
+              ca.system_prompt || `You are ${ca.name}, ${ca.role}. Summarize findings concisely.`,
+              `Mission: ${mission}\nTool output:\n${res.summaryForLLM.slice(0, 2500)}`,
+            );
+            return {
+              targetLocation: res.targetLocation,
+              openedResource: res.openedResource,
+              routedVia: llmNote?.routedVia || routedLabel,
+              outputData: llmNote?.text ? { ...res.outputData, specialistAnalysis: llmNote.text } : res.outputData,
+            };
           },
         });
 
+        await rec.updateAgent(ca.agent_key, { status: 'completed', current_action: 'Specialist report complete', completed_at: new Date().toISOString() });
+      }
+
+      // 6. Coder & Builder Subagent
+      let writtenPath = '';
+      if (roster.includes('coder')) {
         await rec.spawnAgent({
           agentKey: 'coder',
           parentAgentKey: 'orchestrator',
@@ -559,75 +617,53 @@ export async function launchMultiAgentRun({
           model: runRow.orchestrator_model,
         });
 
-        const slug = (title || 'mission-report').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 36) || 'mission-report';
-        const outFile = path.join(workspacePath, `${slug}.md`);
-        const needsApproval = autonomyMode === 'ask_all' || autonomyMode === 'ask_destructive';
+        const slug = (title || 'swarm-deliverable').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 36) || 'swarm-deliverable';
+        const outFile = path.join(effectiveWorkspace, `${slug}.md`);
+        const needsApproval = !isVercel && (autonomyMode === 'ask_all' || autonomyMode === 'ask_destructive');
 
         const mdContent = [
-          `# ${title || 'Verdant Multi-Agent Mission Deliverable'}`,
+          `# ${title || 'Verdant Multi-Agent Deliverable'}`,
           '',
-          `> Generated by **Verdant Multi-Agent Orchestrator** · ${new Date().toISOString()}`,
+          `> Generated by **Verdant Multi-Agent Inspector** · ${new Date().toISOString()}`,
           `> Mission: ${mission}`,
           '',
-          '## 1. Workspace & Target Discovery',
-          `- **Active Workspace:** \`${workspacePath}\``,
-          `- **Inspected Target:** \`${targetInspectPath}\``,
-          treeData ? `- **Top-level Entries:** ${(treeData.children || []).map((c) => `\`${c.name}\``).join(', ')}` : '',
+          '## 1. Web Browser Agent Findings',
+          browsedPages.length
+            ? browsedPages.map((p) => `- **${p.title}** (\`${p.finalUrl}\`, HTTP ${p.status}, ${p.latencyMs}ms): ${p.textExcerpt.slice(0, 240)}...`).join('\n')
+            : '- Browser subagent not enabled for this run.',
           '',
-          '## 2. REA Static Analysis Summary',
+          '## 2. REA Static Inspection Findings',
           reaReport
-            ? [
-                `- **Files Scanned:** ${reaReport.summary.filesScanned}`,
-                `- **Modules Indexed:** ${reaReport.summary.modulesIndexed}`,
-                `- **Boundaries Detected:** ${reaReport.summary.boundariesDetected}`,
-                `- **Native Assets:** ${reaReport.summary.nativeAssetsFound}`,
-                '',
-                '### Key Evidence Records',
-                ...reaReport.evidence.slice(0, 6).map((e) => `- \`${e.file}:${e.line}\` (\`${e.category}\`, \`sha256:${e.sha256}\`): \`${e.excerpt}\``),
-              ].join('\n')
-            : '- REA static analysis skipped in custom roster.',
+            ? `- **Files Scanned:** ${reaReport.summary.filesScanned}\n- **Boundaries Detected:** ${reaReport.summary.boundariesDetected}\n- **Endpoints Found:** ${reaReport.summary.endpointsDiscovered}\n` +
+              reaReport.evidence.slice(0, 5).map((e) => `- \`${e.file}:${e.line}\` (\`${e.category}\`, \`sha256:${e.sha256}\`): \`${e.excerpt}\``).join('\n')
+            : '- REA static analysis not enabled for this run.',
           '',
-          '## 3. Verified Provenance',
-          reaEv ? `- **Evidence File:** \`${reaEv.file}\` (L${reaEv.range.startLine}–L${reaEv.range.endLine})\n- **SHA-256:** \`${reaEv.sha256}\`` : '- Verified workspace state.',
-          '',
+          '## 3. Verified SHA-256 Evidence',
+          reaEv ? `- \`${reaEv.file}\` L${reaEv.range.startLine}–L${reaEv.range.endLine} · \`sha256:${reaEv.sha256}\`` : '- Workspace verified.',
         ].join('\n');
 
         const writeRes = await rec.recordStep({
           agentKey: 'coder',
           actionType: 'write_file',
-          title: `Writing deliverable ${path.basename(outFile)}`,
+          title: `Writing ${path.basename(outFile)}`,
           targetLocation: outFile,
           openedResource: outFile,
-          reasoning: 'Persisting structured mission deliverable and REA evidence to workspace with unified diff.',
+          reasoning: 'Persisting combined Explorer, Browser, and REA findings into workspace with diff verification.',
           inputData: { path: outFile, bytes: Buffer.byteLength(mdContent, 'utf8') },
           requiresApproval: needsApproval,
           executor: async () => {
-            await pause(340);
-            const wr = await writeWorkspaceFile(outFile, mdContent, workspacePath);
-            writtenArtifactPath = wr.path;
+            await delay(260);
+            const wr = await writeWorkspaceFile(outFile, mdContent, effectiveWorkspace);
+            writtenPath = wr.path;
             filesTouched.push({ path: wr.path, action: wr.existed ? 'modified' : 'created', added: wr.added, removed: wr.removed });
-            return {
-              openedResource: wr.path,
-              outputData: {
-                kind: 'diff',
-                path: wr.path,
-                added: wr.added,
-                removed: wr.removed,
-                bytes: wr.bytes,
-                diff: wr.diff,
-              },
-            };
+            return { openedResource: wr.path, targetLocation: wr.path, outputData: { kind: 'diff', path: wr.path, added: wr.added, removed: wr.removed, bytes: wr.bytes, diff: wr.diff } };
           },
         });
 
-        await rec.updateAgent('coder', {
-          status: writeRes?.denied ? 'completed' : 'completed',
-          current_action: writeRes?.denied ? 'Write skipped (denied)' : `Created ${path.basename(outFile)}`,
-          completed_at: new Date().toISOString(),
-        });
+        await rec.updateAgent('coder', { status: 'completed', current_action: writeRes?.denied ? 'Write denied' : `Wrote ${path.basename(outFile)}`, completed_at: new Date().toISOString() });
       }
 
-      // 5. Spawn Terminal / Verifier Subagent
+      // 7. Terminal Verifier
       if (roster.includes('verifier')) {
         await rec.spawnAgent({
           agentKey: 'verifier',
@@ -641,23 +677,23 @@ export async function launchMultiAgentRun({
         await rec.recordStep({
           agentKey: 'verifier',
           actionType: 'run_command',
-          title: 'Running shell verification & Git inspection',
-          targetLocation: targetInspectPath,
-          openedResource: `bash://ls -la && git log -n 3`,
-          reasoning: 'Confirming workspace integrity, output file presence, and repository git state.',
+          title: 'Running shell verification & environment check',
+          targetLocation: effectiveWorkspace,
+          openedResource: `bash://ls -lh && node -v`,
+          reasoning: 'Confirming deliverable file exists and runtime environment is healthy.',
           executor: async () => {
-            await pause(360);
+            await delay(250);
             const [lsRes, gitRes] = await Promise.all([
-              runShellCommand(`ls -lh "${workspacePath}"`, workspacePath, 6000),
-              getGitInfo(targetInspectPath),
+              runShellCommand(`ls -lh "${writtenPath ? path.dirname(writtenPath) : effectiveWorkspace}" && node -v`, effectiveWorkspace, 6000),
+              getGitInfo(effectiveWorkspace),
             ]);
             return {
               outputData: {
                 kind: 'terminal',
-                command: `ls -lh "${workspacePath}" && git status`,
-                cwd: workspacePath,
+                command: `ls -lh && node -v`,
+                cwd: effectiveWorkspace,
                 exitCode: lsRes.exitCode,
-                stdout: `${lsRes.stdout}\n--- Git (${targetInspectPath}) ---\nBranch: ${gitRes.branch || 'N/A'}\nRecent commits:\n${(gitRes.log || []).slice(0, 3).map((c) => `${c.hash} ${c.message} (${c.when})`).join('\n')}`,
+                stdout: `${lsRes.stdout}${gitRes.isRepo ? `\n--- Git ---\nBranch: ${gitRes.branch}` : ''}`,
                 stderr: lsRes.stderr,
                 durationMs: lsRes.durationMs,
               },
@@ -665,10 +701,10 @@ export async function launchMultiAgentRun({
           },
         });
 
-        await rec.updateAgent('verifier', { status: 'completed', current_action: 'All checks passed (exit 0)', completed_at: new Date().toISOString() });
+        await rec.updateAgent('verifier', { status: 'completed', current_action: 'Checks passed', completed_at: new Date().toISOString() });
       }
 
-      // 6. Final Synthesis by Reviewer / Orchestrator
+      // 8. QA Reviewer
       if (roster.includes('reviewer')) {
         await rec.spawnAgent({
           agentKey: 'reviewer',
@@ -682,19 +718,13 @@ export async function launchMultiAgentRun({
         await rec.recordStep({
           agentKey: 'reviewer',
           actionType: 'think',
-          title: 'Auditing all subagent traces & verifying evidence chain',
-          targetLocation: writtenArtifactPath || workspacePath,
-          openedResource: `${rec.stepIndex} recorded steps audited`,
-          reasoning: 'Checking that every file path, SHA-256 hash, and shell exit code matches live observations.',
+          title: 'Auditing all subagent outputs, page snapshots & SHA-256 chain',
+          targetLocation: writtenPath || effectiveWorkspace,
+          openedResource: `${rec.stepIndex} steps audited`,
+          reasoning: 'Verifying every browsed URL, REA boundary, diff, and shell exit code.',
           executor: async () => {
-            await pause(300);
-            return {
-              outputData: {
-                verified: true,
-                filesTouched,
-                evidenceCount: reaReport?.evidence?.length || 0,
-              },
-            };
+            await delay(220);
+            return { outputData: { verified: true, pagesVisited: browsedPages.length, boundariesFound: reaReport?.summary?.boundariesDetected || 0, filesTouched } };
           },
         });
 
@@ -702,19 +732,20 @@ export async function launchMultiAgentRun({
       }
 
       const summary = [
-        `Mission completed across ${roster.length} agents (${rec.stepIndex} granular steps tracked).`,
-        reaReport ? `REA scanned ${reaReport.summary.filesScanned} files and mapped ${reaReport.summary.boundariesDetected} IPC/MCP/HTTP boundaries.` : '',
-        writtenArtifactPath ? `Deliverable written to ${writtenArtifactPath}.` : '',
+        `Completed across ${roster.length + customAgents.length} agents (${rec.stepIndex} live steps, ${rec.totalTokens} tokens, est. $${rec.totalCostUsd.toFixed(4)}).`,
+        browsedPages.length ? `Browser Agent visited ${browsedPages.length} live URL(s).` : '',
+        reaReport ? `REA mapped ${reaReport.summary.boundariesDetected} boundaries across ${reaReport.summary.filesScanned} files.` : '',
+        writtenPath ? `Deliverable saved to ${writtenPath}.` : '',
       ].filter(Boolean).join(' ');
 
       await rec.recordStep({
         agentKey: 'orchestrator',
         actionType: 'complete',
-        title: 'Mission complete — final summary synthesized',
-        targetLocation: writtenArtifactPath || workspacePath,
+        title: 'Mission complete — executive synthesis ready',
+        targetLocation: writtenPath || effectiveWorkspace,
         openedResource: 'Final Executive Summary',
-        reasoning: 'All delegated subagents completed and returned verified outputs.',
-        executor: async () => ({ outputData: { summary, filesTouched } }),
+        reasoning: 'All subagents returned verified results.',
+        executor: async () => ({ outputData: { summary, filesTouched, pagesVisited: browsedPages.map((p) => p.finalUrl) } }),
       });
 
       await rec.updateAgent('orchestrator', { status: 'completed', current_action: 'Mission complete', completed_at: new Date().toISOString() });
@@ -725,37 +756,49 @@ export async function launchMultiAgentRun({
           summary,
           total_steps: rec.stepIndex,
           total_tokens: rec.totalTokens,
+          estimated_cost_usd: rec.totalCostUsd,
           completed_at: new Date().toISOString(),
         }).eq('id', runId);
+
+        if (coworkTaskId) {
+          await supabase.from('cowork_tasks').update({
+            status: 'completed',
+            files_touched: filesTouched,
+            agent_run_id: runId,
+            last_run_at: new Date().toISOString(),
+            plan: [
+              { id: 'p1', title: 'Explore workspace & read manifests', status: 'done' },
+              { id: 'p2', title: 'Browse live docs & run REA inspection', status: 'done' },
+              { id: 'p3', title: 'Write deliverable with diff verification', status: 'done' },
+              { id: 'p4', title: 'Verify shell output & audit evidence', status: 'done' },
+            ],
+          }).eq('id', coworkTaskId);
+        }
       }
 
-      await updateCowork({
+      emit(runId, 'run_completed', {
         status: 'completed',
-        files_touched: filesTouched,
-        agent_run_id: runId,
-        last_run_at: new Date().toISOString(),
-        plan: [
-          { id: 'p1', title: 'Explore workspace & read target manifests', status: 'done' },
-          { id: 'p2', title: 'Run REA static & MCP analysis', status: 'done' },
-          { id: 'p3', title: 'Write deliverable with diff verification', status: 'done' },
-          { id: 'p4', title: 'Verify shell output & audit evidence', status: 'done' },
-        ],
+        summary,
+        filesTouched,
+        totalSteps: rec.stepIndex,
+        totalTokens: rec.totalTokens,
+        estimatedCostUsd: rec.totalCostUsd,
       });
-
-      emit(runId, 'run_completed', { status: 'completed', summary, filesTouched, totalSteps: rec.stepIndex, totalTokens: rec.totalTokens });
     } catch (err) {
       if (supabase) {
-        await supabase.from('agent_runs').update({
-          status: 'failed',
-          summary: `Run failed: ${err.message}`,
-          completed_at: new Date().toISOString(),
-        }).eq('id', runId);
+        await supabase.from('agent_runs').update({ status: 'failed', summary: `Run failed: ${err.message}`, completed_at: new Date().toISOString() }).eq('id', runId);
       }
       emit(runId, 'run_completed', { status: 'failed', error: err.message });
     } finally {
       runControl.delete(runId);
     }
-  })();
+  };
+
+  if (syncWait || isVercel) {
+    await executeRun();
+  } else {
+    executeRun();
+  }
 
   return runRow;
 }

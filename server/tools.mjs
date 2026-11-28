@@ -4,21 +4,27 @@ import { exec } from 'child_process';
 import { promisify } from 'util';
 
 const execAsync = promisify(exec);
-const ALLOWED_ROOT = '/home/user';
+const IS_VERCEL = process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
+const ALLOWED_ROOTS = IS_VERCEL ? [process.cwd(), '/tmp'] : ['/home/user', process.cwd(), '/tmp'];
+const DEFAULT_BASE = IS_VERCEL ? process.cwd() : (process.env.DEFAULT_WORKSPACE || '/home/user/workspace');
 const IGNORED_DIRS = new Set([
   'node_modules', '.git', 'dist', 'build', '.next', '.vite', '__pycache__', '.cache', '.turbo',
 ]);
 
-export function resolveSafePath(targetPath, baseDir = '/home/user/workspace') {
-  if (!targetPath) return path.resolve(baseDir);
-  const expanded = targetPath.startsWith('~/')
-    ? path.join('/home/user', targetPath.slice(2))
-    : targetPath;
+export function resolveSafePath(targetPath, baseDir = DEFAULT_BASE) {
+  let target = targetPath;
+  if (IS_VERCEL && typeof target === 'string' && target.startsWith('/home/user')) {
+    target = process.cwd();
+  }
+  if (!target) return path.resolve(IS_VERCEL ? process.cwd() : baseDir);
+  const expanded = target.startsWith('~/')
+    ? path.join(IS_VERCEL ? process.cwd() : '/home/user', target.slice(2))
+    : target;
   const resolved = path.isAbsolute(expanded)
     ? path.resolve(expanded)
-    : path.resolve(baseDir, expanded);
-  if (!resolved.startsWith(ALLOWED_ROOT)) {
-    throw new Error(`Path "${resolved}" is outside workspace boundary (${ALLOWED_ROOT})`);
+    : path.resolve(IS_VERCEL ? process.cwd() : baseDir, expanded);
+  if (!ALLOWED_ROOTS.some((root) => resolved.startsWith(root))) {
+    throw new Error(`Path "${resolved}" is outside workspace boundary`);
   }
   return resolved;
 }
@@ -162,8 +168,12 @@ export function computeUnifiedDiff(oldText, newText, filePath = 'file') {
   };
 }
 
-export async function writeWorkspaceFile(filePath, content, baseDir = '/home/user/workspace') {
-  const safePath = resolveSafePath(filePath, baseDir);
+export async function writeWorkspaceFile(filePath, content, baseDir = DEFAULT_BASE) {
+  let target = filePath;
+  if (IS_VERCEL) {
+    target = path.join('/tmp/verdant-workspace', path.basename(filePath));
+  }
+  const safePath = resolveSafePath(target, baseDir);
   let previous = '';
   let existed = false;
   try {
@@ -183,7 +193,7 @@ export async function writeWorkspaceFile(filePath, content, baseDir = '/home/use
   };
 }
 
-export async function editWorkspaceFile(filePath, oldText, newText, baseDir = '/home/user/workspace') {
+export async function editWorkspaceFile(filePath, oldText, newText, baseDir = DEFAULT_BASE) {
   const safePath = resolveSafePath(filePath, baseDir);
   const current = await fs.readFile(safePath, 'utf8');
   if (!current.includes(oldText)) {
@@ -248,7 +258,7 @@ export async function searchCodebase(dirPath, query, maxMatches = 60) {
 
 const BLOCKED_CMD_PATTERNS = [/rm\s+-rf\s+\/($|\s)/, /mkfs/, /shutdown/, /reboot/, /:\(\)\{/];
 
-export async function runShellCommand(command, cwd = '/home/user/workspace', timeoutMs = 15000) {
+export async function runShellCommand(command, cwd = DEFAULT_BASE, timeoutMs = 15000) {
   const safeCwd = resolveSafePath(cwd);
   for (const pat of BLOCKED_CMD_PATTERNS) {
     if (pat.test(command)) {
@@ -283,7 +293,7 @@ export async function runShellCommand(command, cwd = '/home/user/workspace', tim
   }
 }
 
-export async function getGitInfo(cwd = '/home/user/rea') {
+export async function getGitInfo(cwd = DEFAULT_BASE) {
   const safeCwd = resolveSafePath(cwd);
   const check = await runShellCommand('git rev-parse --is-inside-work-tree', safeCwd, 5000);
   if (check.exitCode !== 0) {

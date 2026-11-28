@@ -10,13 +10,13 @@ import {
   ChevronRight,
   Blocks,
   Network,
-  FolderKanban,
   Copy,
   Check,
   X,
   Cpu,
   Route,
   Wrench,
+  Coins,
 } from 'lucide-react';
 import { Artifact, Conversation, Memory, Message, Project, ProviderConfig } from '../types';
 import { streamChat } from '../lib/api';
@@ -66,6 +66,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [thinkingBudget, setThinkingBudget] = useState('medium');
   const [memoryEnabled, setMemoryEnabled] = useState(true);
   const [reaEnabled, setReaEnabled] = useState(true);
+  const [agenticTools, setAgenticTools] = useState(true);
   const [attachments, setAttachments] = useState<Array<{ name: string; content: string; size: number }>>([]);
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -109,11 +110,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setStreamTools([]);
     setStreamMeta({});
 
-    const tempUserId = `temp-u-${Date.now()}`;
     setMessages((prev) => [
       ...prev,
       {
-        id: tempUserId,
+        id: `temp-u-${Date.now()}`,
         conversation_id: conversation?.id || 'pending',
         role: 'user',
         content: text,
@@ -138,6 +138,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         attachments: currentAttachments,
         memoryEnabled,
         reaEnabled,
+        agenticTools,
       },
       {
         onConversation: (conv) => onConversationCreated(conv),
@@ -147,9 +148,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         onMeta: (m) => setStreamMeta((prev) => ({ ...prev, ...m })),
         onArtifact: (art) => onArtifactCreated(art),
         onDone: (data) => {
-          if (data?.message) {
-            setMessages((prev) => [...prev, data.message]);
-          }
+          if (data?.message) setMessages((prev) => [...prev, data.message]);
           setStreaming(false);
           setStreamContent('');
           setStreamThinking('');
@@ -158,13 +157,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         onError: (err) => {
           setMessages((prev) => [
             ...prev,
-            {
-              id: `err-${Date.now()}`,
-              conversation_id: conversation?.id || 'err',
-              role: 'assistant',
-              content: `**Error:** ${err}`,
-              created_at: new Date().toISOString(),
-            },
+            { id: `err-${Date.now()}`, conversation_id: conversation?.id || 'err', role: 'assistant', content: `**Error:** ${err}`, created_at: new Date().toISOString() },
           ]);
           setStreaming(false);
         },
@@ -178,16 +171,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
       prompt: 'Analyze /home/user/rea using REA static inspection and show its Electron/MCP boundaries and top imports.',
     },
     {
+      title: 'Browse Live URL (Browser Subagent)',
+      prompt: 'Visit https://rea.tools/ with the live Browser Subagent and summarize its headings and links.',
+    },
+    {
       title: 'Generate Emerald HTML Artifact',
       prompt: 'Build an interactive emerald AI multi-agent telemetry dashboard artifact.',
     },
     {
       title: 'Explore Active Workspace',
       prompt: 'List the files and git status in my active workspace folder.',
-    },
-    {
-      title: 'FreeLLMAPI Setup Check',
-      prompt: 'Show me how Verdant connects to my FreeLLMAPI gateway and all available modes.',
     },
   ];
 
@@ -196,51 +189,47 @@ export const ChatView: React.FC<ChatViewProps> = ({
   return (
     <div className="flex-1 flex flex-col h-full min-w-0 v-canvas">
       {/* Top Chat Context Bar */}
-      <header className="px-5 py-2.5 border-b v-border flex items-center justify-between gap-3 shrink-0">
+      <header className="px-5 py-2.5 border-b v-border flex items-center justify-between gap-3 shrink-0 flex-wrap">
         <div className="flex items-center gap-2.5 min-w-0">
-          <h1 className="text-sm font-semibold v-text truncate">
-            {conversation?.title || 'New Claude Max Chat'}
-          </h1>
-          <div className="flex items-center gap-1.5">
-            <select
-              value={selectedProjectId}
-              onChange={(e) => setSelectedProjectId(e.target.value)}
-              className="text-[11px] px-2.5 py-1 rounded-lg v-surface border v-border v-text-sub outline-none focus:border-emerald-500/60"
-            >
-              <option value="">No Project</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  Project: {p.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          <h1 className="text-sm font-semibold v-text truncate">{conversation?.title || 'New Claude Max Chat'}</h1>
+          <select
+            value={selectedProjectId}
+            onChange={(e) => setSelectedProjectId(e.target.value)}
+            className="text-[11px] px-2.5 py-1 rounded-lg v-surface border v-border v-text-sub outline-none focus:border-emerald-500/60"
+          >
+            <option value="">No Project</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>Project: {p.name}</option>
+            ))}
+          </select>
         </div>
 
-        <div className="flex items-center gap-2 text-[11px]">
+        <div className="flex items-center gap-1.5 text-[11px] flex-wrap">
+          <button
+            onClick={() => setAgenticTools((v) => !v)}
+            className={`px-2.5 py-1 rounded-lg border flex items-center gap-1.5 transition ${
+              agenticTools ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 font-medium' : 'v-surface v-border v-text-muted'
+            }`}
+            title="Enable autonomous multi-turn tool calling for FreeLLMAPI / Anthropic / OpenAI / Groq / OpenRouter"
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            Auto Tools {agenticTools ? 'ON' : 'OFF'}
+          </button>
           <button
             onClick={() => setMemoryEnabled((v) => !v)}
             className={`px-2.5 py-1 rounded-lg border flex items-center gap-1.5 transition ${
-              memoryEnabled
-                ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-400'
-                : 'v-surface v-border v-text-muted'
+              memoryEnabled ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-400' : 'v-surface v-border v-text-muted'
             }`}
-            title="Toggle Claude Memory injection"
           >
-            <Brain className="w-3.5 h-3.5" />
-            Memory ({activeMemoryCount})
+            <Brain className="w-3.5 h-3.5" /> Memory ({activeMemoryCount})
           </button>
           <button
             onClick={() => setReaEnabled((v) => !v)}
             className={`px-2.5 py-1 rounded-lg border flex items-center gap-1.5 transition ${
-              reaEnabled
-                ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-400'
-                : 'v-surface v-border v-text-muted'
+              reaEnabled ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-400' : 'v-surface v-border v-text-muted'
             }`}
-            title="Toggle built-in morluto/rea MCP tools"
           >
-            <Blocks className="w-3.5 h-3.5" />
-            REA MCP
+            <Blocks className="w-3.5 h-3.5" /> REA MCP
           </button>
           <button
             onClick={onOpenSettings}
@@ -252,20 +241,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       </header>
 
-      {/* Message Stream or Empty Editorial Welcome */}
+      {/* Message Stream */}
       <div className="flex-1 overflow-y-auto px-4 md:px-8 py-6">
         {messages.length === 0 && !streaming ? (
-          <div className="max-w-3xl mx-auto pt-10 md:pt-16 space-y-8">
+          <div className="max-w-3xl mx-auto pt-10 md:pt-14 space-y-8">
             <div className="text-center space-y-3">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-emerald-400 text-xs font-medium">
                 <Sparkles className="w-3.5 h-3.5" />
-                Verdant Max · FreeLLMAPI Ready · REA v6.10.1 Connected
+                Verdant Max · Autonomous Tool Loop · FreeLLMAPI Ready · REA v6.10.1
               </div>
               <h2 className="font-serif text-3xl md:text-4xl font-medium tracking-tight v-text">
                 What shall we build or investigate today?
               </h2>
               <p className="text-sm v-text-sub max-w-xl mx-auto">
-                Full Claude Desktop Max workspace in emerald green — stream from FreeLLMAPI or any provider, render live Artifacts, automate folders in Cowork, edit code in Claude Code, and inspect every subagent step live.
+                Emerald Claude Desktop Max with live autonomous tool calling, Web Browser Preview Subagent, interactive Artifacts, Cowork autonomy, Claude Code, and draggable Multi-Agent Mission Control.
               </p>
             </div>
 
@@ -295,34 +284,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     {m.attachments && m.attachments.length > 0 && (
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {m.attachments.map((a, idx) => (
-                          <span key={idx} className="text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono">
-                            📎 {a.name}
-                          </span>
+                          <span key={idx} className="text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono">📎 {a.name}</span>
                         ))}
                       </div>
                     )}
                   </div>
                 ) : (
                   <div className="w-full space-y-2.5">
-                    {/* Extended Thinking Accordion */}
                     {m.thinking && (
                       <div className="rounded-xl v-surface border v-border overflow-hidden">
                         <button
-                          onClick={() =>
-                            setExpandedThinking((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
-                          }
+                          onClick={() => setExpandedThinking((prev) => ({ ...prev, [m.id]: !prev[m.id] }))}
                           className="w-full px-3.5 py-2 flex items-center gap-2 text-xs font-medium text-emerald-400 hover:bg-emerald-500/5 transition"
                         >
-                          {expandedThinking[m.id] ? (
-                            <ChevronDown className="w-3.5 h-3.5" />
-                          ) : (
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          )}
+                          {expandedThinking[m.id] ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
                           <Brain className="w-3.5 h-3.5" />
                           <span>Extended Thinking</span>
-                          <span className="ml-auto text-[10px] v-text-muted font-mono">
-                            {m.thinking.length} chars
-                          </span>
+                          <span className="ml-auto text-[10px] v-text-muted font-mono">{m.thinking.length} chars</span>
                         </button>
                         {expandedThinking[m.id] && (
                           <div className="px-4 pb-3 pt-1 text-xs v-text-sub font-mono whitespace-pre-wrap border-t v-border bg-emerald-950/20">
@@ -332,27 +310,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       </div>
                     )}
 
-                    {/* Tool Calls Executed */}
                     {m.tool_calls && m.tool_calls.length > 0 && (
                       <div className="flex flex-wrap gap-1.5">
                         {m.tool_calls.map((tc, i) => (
-                          <span
-                            key={i}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-[11px] font-mono text-emerald-300"
-                          >
-                            <Wrench className="w-3 h-3" />
-                            {tc.title || tc.tool} · {tc.targetLocation || tc.target}
+                          <span key={i} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-[11px] font-mono text-emerald-300">
+                            <Wrench className="w-3 h-3" /> {tc.title || tc.tool} · {tc.targetLocation || tc.target}
                           </span>
                         ))}
                       </div>
                     )}
 
-                    {/* Assistant Markdown Response */}
                     <div className="verdant-prose">
                       <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown>
                     </div>
 
-                    {/* Linked Artifacts Cards */}
                     {m.artifacts && m.artifacts.length > 0 && (
                       <div className="flex flex-wrap gap-2 pt-1">
                         {m.artifacts.map((a) => (
@@ -365,26 +336,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               <Sparkles className="w-4 h-4" />
                             </div>
                             <div className="text-left">
-                              <div className="text-xs font-semibold v-text group-hover:text-emerald-300">
-                                {a.title}
-                              </div>
-                              <div className="text-[10px] v-text-muted font-mono">
-                                Click to open live {a.artifact_type.toUpperCase()} artifact
-                              </div>
+                              <div className="text-xs font-semibold v-text group-hover:text-emerald-300">{a.title}</div>
+                              <div className="text-[10px] v-text-muted font-mono">Open live {a.artifact_type.toUpperCase()} artifact</div>
                             </div>
                           </button>
                         ))}
                       </div>
                     )}
 
-                    {/* Footer Meta + x-routed-via */}
-                    <div className="flex items-center gap-3 pt-1 text-[11px] v-text-muted">
+                    <div className="flex items-center gap-2.5 pt-1 text-[11px] v-text-muted flex-wrap">
                       {m.routed_via && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 font-mono">
                           <Route className="w-3 h-3" /> {m.routed_via}
                         </span>
                       )}
                       {m.model && <span className="font-mono">{m.model}</span>}
+                      {m.usage && (m.usage.input_tokens || m.usage.output_tokens) && (
+                        <span className="inline-flex items-center gap-1 font-mono text-emerald-400/80">
+                          <Coins className="w-3 h-3" />
+                          {(m.usage.input_tokens || 0) + (m.usage.output_tokens || 0)} tok ·{' '}
+                          {!m.usage.estimated_cost_usd ? '$0.00 FREE' : `$${m.usage.estimated_cost_usd.toFixed(5)}`}
+                        </span>
+                      )}
                       <button
                         onClick={() => {
                           navigator.clipboard.writeText(m.content);
@@ -402,14 +375,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             ))}
 
-            {/* Live Streaming Assistant Bubble */}
             {streaming && (
               <div className="space-y-2.5">
                 {streamThinking && (
                   <div className="rounded-xl v-surface border border-emerald-500/35 p-3 space-y-1">
                     <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
-                      <Brain className="w-3.5 h-3.5 animate-pulse" />
-                      Thinking...
+                      <Brain className="w-3.5 h-3.5 animate-pulse" /> Thinking...
                     </div>
                     <div className="text-xs font-mono v-text-sub whitespace-pre-wrap">{streamThinking}</div>
                   </div>
@@ -418,16 +389,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <div className="flex flex-wrap gap-1.5">
                     {streamTools.map((t, i) => (
                       <span key={i} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 text-xs font-mono">
-                        <Wrench className="w-3 h-3 animate-spin" />
-                        {t.title} ({t.targetLocation})
+                        <Wrench className="w-3 h-3 animate-spin" /> {t.title} ({t.targetLocation})
                       </span>
                     ))}
                   </div>
                 )}
                 <div className="verdant-prose">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                    {streamContent || '▌'}
-                  </ReactMarkdown>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{streamContent || '▌'}</ReactMarkdown>
                 </div>
                 {streamMeta.routedVia && (
                   <div className="text-[11px] text-emerald-400 font-mono">Routed via: {streamMeta.routedVia}</div>
@@ -439,7 +407,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
       </div>
 
-      {/* Claude Desktop Composer */}
+      {/* Composer */}
       <div className="px-4 md:px-8 pb-4 pt-2 shrink-0">
         <div className="max-w-3xl mx-auto rounded-2xl v-surface border border-emerald-500/25 focus-within:border-emerald-500/60 shadow-lg shadow-emerald-950/20 transition">
           {attachments.length > 0 && (
@@ -465,22 +433,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
               }
             }}
             rows={2}
-            placeholder="Message Verdant Max... (Enter to send · Shift+Enter for newline)"
+            placeholder="Message Verdant Max or paste a URL to browse live... (Enter to send)"
             className="w-full bg-transparent px-4 pt-3.5 pb-2 text-sm v-text placeholder:text-emerald-500/40 outline-none resize-none"
           />
 
           <div className="px-3 pb-2.5 pt-1 flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-1.5 flex-wrap">
               <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleFileAttach} />
-              <button
-                onClick={() => fileInputRef.current?.click()}
-                title="Attach files"
-                className="p-1.5 rounded-lg v-text-sub hover:bg-emerald-500/10 hover:text-emerald-400 transition"
-              >
+              <button onClick={() => fileInputRef.current?.click()} title="Attach files" className="p-1.5 rounded-lg v-text-sub hover:bg-emerald-500/10 hover:text-emerald-400 transition">
                 <Paperclip className="w-4 h-4" />
               </button>
 
-              {/* Provider + Model Picker */}
               <select
                 value={selectedProviderId}
                 onChange={(e) => {
@@ -491,9 +454,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 }}
                 className="text-[11px] px-2 py-1 rounded-lg v-elevated border v-border v-text outline-none max-w-[165px]"
               >
-                {providers.map((p) => (
-                  <option key={p.id} value={p.id}>{p.name}</option>
-                ))}
+                {providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
 
               <select
@@ -501,17 +462,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 onChange={(e) => setSelectedModel(e.target.value)}
                 className="text-[11px] px-2 py-1 rounded-lg v-elevated border v-border text-emerald-400 font-mono outline-none max-w-[155px]"
               >
-                {(currentProvider?.models || ['auto']).map((m) => (
-                  <option key={m} value={m}>{m}</option>
-                ))}
+                {(currentProvider?.models || ['auto']).map((m) => <option key={m} value={m}>{m}</option>)}
               </select>
 
-              <select
-                value={thinkingBudget}
-                onChange={(e) => setThinkingBudget(e.target.value)}
-                title="Extended Thinking Budget"
-                className="text-[11px] px-2 py-1 rounded-lg v-elevated border v-border v-text-sub outline-none"
-              >
+              <select value={thinkingBudget} onChange={(e) => setThinkingBudget(e.target.value)} className="text-[11px] px-2 py-1 rounded-lg v-elevated border v-border v-text-sub outline-none">
                 <option value="off">Thinking: Off</option>
                 <option value="low">Thinking: Low</option>
                 <option value="medium">Thinking: Med</option>
@@ -519,12 +473,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <option value="max">Thinking: Max</option>
               </select>
 
-              <select
-                value={writingStyle}
-                onChange={(e) => setWritingStyle(e.target.value)}
-                title="Writing Style"
-                className="text-[11px] px-2 py-1 rounded-lg v-elevated border v-border v-text-sub outline-none"
-              >
+              <select value={writingStyle} onChange={(e) => setWritingStyle(e.target.value)} className="text-[11px] px-2 py-1 rounded-lg v-elevated border v-border v-text-sub outline-none">
                 <option value="normal">Style: Normal</option>
                 <option value="concise">Style: Concise</option>
                 <option value="explanatory">Style: Explanatory</option>
@@ -535,11 +484,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <div className="flex items-center gap-1.5">
               {input.trim() && (
                 <button
-                  onClick={() => {
-                    onDispatchSwarm(input.trim());
-                    setInput('');
-                  }}
-                  title="Run this prompt as a Multi-Agent Swarm and inspect every step"
+                  onClick={() => { onDispatchSwarm(input.trim()); setInput(''); }}
                   className="px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 text-xs font-medium flex items-center gap-1 transition"
                 >
                   <Network className="w-3.5 h-3.5" /> Swarm
@@ -550,8 +495,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 disabled={streaming || !input.trim()}
                 className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-40 shadow-sm"
               >
-                <Send className="w-3.5 h-3.5" />
-                {streaming ? 'Streaming' : 'Send'}
+                <Send className="w-3.5 h-3.5" /> {streaming ? 'Streaming' : 'Send'}
               </button>
             </div>
           </div>
