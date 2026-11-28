@@ -608,6 +608,7 @@ app.post('/api/chat/stream', async (req, res) => {
       agenticTools = true,
       webSearchEnabled = false,
       deepResearch = false,
+      ephemeral = false,
     } = req.body;
 
     const streamStartMs = Date.now();
@@ -622,7 +623,7 @@ app.post('/api/chat/stream', async (req, res) => {
       provider = data;
     }
 
-    if (!conversationId) {
+    if (!conversationId && !ephemeral) {
       const title = prompt.trim().slice(0, 58) || 'New Conversation';
       const { data: conv } = await supabase.from('conversations').insert({
         title,
@@ -637,20 +638,29 @@ app.post('/api/chat/stream', async (req, res) => {
       send('conversation', conv);
     }
 
-    const userMsgContent = attachments.length > 0
-      ? `${prompt}\n\n[Attached Context]\n${attachments.map((a) => `--- ${a.name} ---\n${(a.content || '').slice(0, 4000)}`).join('\n')}`
+    const imageAttachments = (attachments || []).filter((a) => a?.dataUrl?.startsWith('data:image/'));
+    const textAttachments = (attachments || []).filter((a) => !a?.dataUrl?.startsWith('data:image/'));
+
+    const userMsgContent = textAttachments.length > 0
+      ? `${prompt}\n\n[Attached Context]\n${textAttachments.map((a) => `--- ${a.name} ---\n${(a.content || '').slice(0, 4000)}`).join('\n')}`
       : prompt;
 
-    const { data: savedUserMsg } = await supabase.from('messages').insert({
-      conversation_id: conversationId,
-      role: 'user',
-      content: prompt,
-      attachments,
-    }).select().single();
-    send('user_message', savedUserMsg);
+    let savedUserMsg = null;
+    if (!ephemeral && conversationId) {
+      const { data } = await supabase.from('messages').insert({
+        conversation_id: conversationId,
+        role: 'user',
+        content: prompt,
+        attachments,
+      }).select().single();
+      savedUserMsg = data;
+      send('user_message', savedUserMsg);
+    }
 
     const [histRes, memRes, projRes, styleRes] = await Promise.all([
-      supabase.from('messages').select('role,content').eq('conversation_id', conversationId).order('created_at', { ascending: true }).limit(24),
+      !ephemeral && conversationId
+        ? supabase.from('messages').select('role,content').eq('conversation_id', conversationId).order('created_at', { ascending: true }).limit(24)
+        : Promise.resolve({ data: [{ role: 'user', content: prompt }] }),
       memoryEnabled ? supabase.from('memories').select('*').eq('enabled', true) : Promise.resolve({ data: [] }),
       projectId ? supabase.from('projects').select('*').eq('id', projectId).single() : Promise.resolve({ data: null }),
       supabase.from('custom_styles').select('*').eq('slug', writingStyle).maybeSingle(),
@@ -671,7 +681,9 @@ app.post('/api/chat/stream', async (req, res) => {
       : '';
 
     const history = (histRes.data || []).map((m, idx, arr) =>
-      idx === arr.length - 1 && m.role === 'user' ? { role: 'user', content: userMsgContent + webEvidenceBlock } : m,
+      idx === arr.length - 1 && m.role === 'user'
+        ? { role: 'user', content: userMsgContent + webEvidenceBlock, imageAttachments }
+        : m,
     );
     const memories = memRes.data || [];
     const project = projRes.data || null;
@@ -775,8 +787,9 @@ app.post('/api/chat/stream', async (req, res) => {
 
     const thinkingDurationMs = fullThinking ? Math.max(400, Date.now() - streamStartMs) : 0;
 
-    const { data: savedAssistant } = await supabase.from('messages').insert({
-      conversation_id: conversationId,
+    let savedAssistant = {
+      id: `ephemeral-${Date.now()}`,
+      conversation_id: conversationId || '',
       role: 'assistant',
       content: fullContent,
       thinking: fullThinking,
@@ -787,9 +800,27 @@ app.post('/api/chat/stream', async (req, res) => {
       tool_calls: toolCallsLog,
       artifacts: createdArtifacts.map((a) => ({ id: a.id, title: a.title, artifact_type: a.artifact_type, language: a.language })),
       usage,
-    }).select().single();
+      created_at: new Date().toISOString(),
+    };
 
-    await supabase.from('conversations').update({ updated_at: new Date().toISOString() }).eq('id', conversationId);
+    if (!ephemeral && conversationId) {
+      const { data } = await supabase.from('messages').insert({
+        conversation_id: conversationId,
+        role: 'assistant',
+        content: fullContent,
+        thinking: fullThinking,
+        thinking_duration_ms: thinkingDurationMs,
+        sources: webSources,
+        routed_via: routedVia,
+        model: resolvedModel,
+        tool_calls: toolCallsLog,
+        artifacts: createdArtifacts.map((a) => ({ id: a.id, title: a.title, artifact_type: a.artifact_type, language: a.language })),
+        usage,
+      }).select().single();
+      if (data) savedAssistant = data;
+      await supabase.from('conversations').update({ updated_at: new Date().toISOString() }).eq('id', conversationId);
+    }
+
     send('done', { message: savedAssistant, artifacts: createdArtifacts, sources: webSources, routedVia, model: resolvedModel, usage });
     res.end();
   } catch (err) {
@@ -803,6 +834,23 @@ app.get('/api/artifacts', async (_req, res) => {
   const { data, error } = await supabase.from('artifacts').select('*').order('updated_at', { ascending: false }).limit(50);
   if (error) return res.status(500).json({ error: error.message });
   res.json(data || []);
+});
+
+app.post('/api/artifacts', async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('artifacts').insert({
+      conversation_id: req.body.conversation_id || null,
+      title: req.body.title || 'Untitled Artifact',
+      artifact_type: req.body.artifact_type || 'code',
+      language: req.body.language || 'text',
+      content: req.body.content || '',
+      version: 1,
+    }).select().single();
+    if (error) throw error;
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.put('/api/artifacts/:id', async (req, res) => {
@@ -940,7 +988,7 @@ app.post('/api/cowork/tasks/:id/run', async (req, res) => {
       targetInspectPath: task.goal.toLowerCase().includes('rea') ? '/home/user/rea' : (task.workspace_path || '/home/user/workspace'),
       provider: activeProvider,
       model: activeProvider?.default_model || 'auto',
-      autonomyMode: req.body.autonomyMode || task.autonomy_mode || 'ask_destructive',
+      autonomyMode: IS_VERCEL ? 'autonomous' : (req.body.autonomyMode || task.autonomy_mode || 'ask_destructive'),
       roster: ['orchestrator', 'explorer', 'browser_agent', 'rea_analyst', 'coder', 'verifier', 'reviewer'],
       coworkTaskId: task.id,
       syncWait: IS_VERCEL,
@@ -1009,7 +1057,7 @@ app.post('/api/agents/runs', async (req, res) => {
       browseUrl,
       provider,
       model: model || provider?.default_model || 'auto',
-      autonomyMode,
+      autonomyMode: IS_VERCEL ? 'autonomous' : autonomyMode,
       roster: Array.isArray(roster) && roster.length ? roster : ['orchestrator', 'explorer', 'browser_agent', 'rea_analyst', 'coder', 'verifier', 'reviewer'],
       customAgentKeys: Array.isArray(customAgentKeys) ? customAgentKeys : [],
       syncWait: IS_VERCEL,

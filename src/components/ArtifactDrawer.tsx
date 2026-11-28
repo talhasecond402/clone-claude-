@@ -42,19 +42,43 @@ export const ArtifactDrawer: React.FC<ArtifactDrawerProps> = ({
   const [saving, setSaving] = useState(false);
   const [savingDb, setSavingDb] = useState(false);
   const [savedPath, setSavedPath] = useState<string | null>(null);
+  const [errMsg, setErrMsg] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [iterateInput, setIterateInput] = useState('');
 
   useEffect(() => {
+    if (artifact) {
+      setDraftContent(artifact.content);
+      setSavedPath(null);
+      setErrMsg(null);
+      const previewable = ['html', 'svg', 'mermaid', 'react', 'markdown'].includes(artifact.artifact_type);
+      setTab(previewable ? 'preview' : 'code');
+    }
+  }, [artifact?.id]);
+
+  useEffect(() => {
     if (artifact) setDraftContent(artifact.content);
-  }, [artifact?.id, artifact?.content]);
+  }, [artifact?.content]);
 
   if (!artifact) return null;
 
   const canPreview = ['html', 'svg', 'mermaid', 'react', 'markdown'].includes(artifact.artifact_type);
 
+  const ensurePersisted = async (contentOverride?: string): Promise<Artifact> => {
+    if (!artifact.id.startsWith('inline-')) return artifact;
+    const created = await api.createArtifact({
+      conversation_id: artifact.conversation_id || null,
+      title: artifact.title,
+      artifact_type: artifact.artifact_type,
+      language: artifact.language || 'text',
+      content: contentOverride ?? artifact.content,
+    });
+    onUpdated(created);
+    return created;
+  };
+
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(artifact.content);
+    try { await navigator.clipboard.writeText(artifact.content); } catch {}
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
@@ -74,9 +98,13 @@ export const ArtifactDrawer: React.FC<ArtifactDrawerProps> = ({
   const handleSaveToWorkspace = async () => {
     setSaving(true);
     setSavedPath(null);
+    setErrMsg(null);
     try {
-      const res = await api.saveArtifactToWorkspace(artifact.id, workspacePath);
+      const target = await ensurePersisted();
+      const res = await api.saveArtifactToWorkspace(target.id, workspacePath);
       setSavedPath(res.path);
+    } catch (e: any) {
+      setErrMsg(e.message || 'Could not save to workspace (cloud serverless filesystem is read-only — use Download instead).');
     } finally {
       setSaving(false);
     }
@@ -84,10 +112,17 @@ export const ArtifactDrawer: React.FC<ArtifactDrawerProps> = ({
 
   const handleSaveInlineEdit = async () => {
     setSavingDb(true);
+    setErrMsg(null);
     try {
-      const updated = await api.updateArtifact(artifact.id, { title: artifact.title, content: draftContent });
-      onUpdated(updated);
-      setTab('preview');
+      if (artifact.id.startsWith('inline-')) {
+        await ensurePersisted(draftContent);
+      } else {
+        const updated = await api.updateArtifact(artifact.id, { title: artifact.title, content: draftContent });
+        onUpdated(updated);
+      }
+      setTab(canPreview ? 'preview' : 'code');
+    } catch (e: any) {
+      setErrMsg(e.message || 'Failed to save changes');
     } finally {
       setSavingDb(false);
     }
@@ -225,6 +260,11 @@ export const ArtifactDrawer: React.FC<ArtifactDrawerProps> = ({
       {savedPath && (
         <div className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/40 border-b border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-800 dark:text-emerald-300 font-mono">
           Saved to workspace: {savedPath}
+        </div>
+      )}
+      {errMsg && (
+        <div className="px-4 py-1.5 bg-red-500/10 border-b border-red-500/30 text-[11px] text-red-700 dark:text-red-300">
+          {errMsg}
         </div>
       )}
 

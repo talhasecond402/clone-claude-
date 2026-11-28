@@ -51,6 +51,11 @@ html, body, #root {
   font-family: 'Inter', system-ui, -apple-system, sans-serif;
 }
 
+select, option, optgroup {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+}
+
 .v-canvas { background-color: var(--bg-canvas); }
 .v-rail { background-color: var(--bg-rail); }
 .v-surface { background-color: var(--bg-surface); }

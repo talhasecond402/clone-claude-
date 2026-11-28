@@ -422,6 +422,30 @@ export async function detectLocalGateways() {
  * Runs multi-turn tool calls when the model invokes Workspace/Terminal/Browser/REA tools,
  * falling back seamlessly to streaming text if a model doesn't support tool schemas!
  */
+function formatAnthropicContent(msg) {
+  const imgs = (msg.imageAttachments || []).filter((a) => a?.dataUrl?.startsWith('data:image/'));
+  if (imgs.length === 0) return msg.content;
+  const blocks = [];
+  for (const img of imgs) {
+    const match = img.dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (match) {
+      blocks.push({ type: 'image', source: { type: 'base64', media_type: match[1], data: match[2] } });
+    }
+  }
+  blocks.push({ type: 'text', text: msg.content || 'Analyze the attached image(s).' });
+  return blocks;
+}
+
+function formatOpenAIContent(msg) {
+  const imgs = (msg.imageAttachments || []).filter((a) => a?.dataUrl?.startsWith('data:image/'));
+  if (imgs.length === 0) return msg.content;
+  const parts = [{ type: 'text', text: msg.content || 'Analyze the attached image(s).' }];
+  for (const img of imgs) {
+    parts.push({ type: 'image_url', image_url: { url: img.dataUrl } });
+  }
+  return parts;
+}
+
 export async function runExternalToolLoop({
   provider,
   model,
@@ -449,7 +473,7 @@ export async function runExternalToolLoop({
   if (provider.wire_protocol === 'anthropic') {
     const conv = messages
       .filter((m) => m.role === 'user' || m.role === 'assistant')
-      .map((m) => ({ role: m.role, content: m.content }));
+      .map((m) => ({ role: m.role, content: m.role === 'user' ? formatAnthropicContent(m) : m.content }));
     const tools = toAnthropicTools(allowedTools);
 
     for (let turn = 0; turn < maxTurns; turn++) {
@@ -518,7 +542,9 @@ export async function runExternalToolLoop({
     const conv = [];
     if (systemPrompt) conv.push({ role: 'system', content: systemPrompt });
     for (const m of messages) {
-      if (m.role === 'user' || m.role === 'assistant') conv.push({ role: m.role, content: m.content });
+      if (m.role === 'user' || m.role === 'assistant') {
+        conv.push({ role: m.role, content: m.role === 'user' ? formatOpenAIContent(m) : m.content });
+      }
     }
     const tools = toOpenAITools(allowedTools);
 
@@ -770,6 +796,14 @@ export async function runLocalWorkspaceChat({
         `#### [${idx + 1}] ${s.title}\n- **Source:** [${s.domain}](${s.url})\n${s.headings?.length ? `- **Sections:** ${s.headings.slice(0, 4).join(' · ')}\n` : ''}- **Key Evidence:** ${(s.excerpt || s.snippet || 'Live page verified.').slice(0, 420)}${(s.excerpt || s.snippet || '').length > 420 ? '...' : ''}`
       ).join('\n\n') +
       `\n\n---\n*Tip: Connect FreeLLMAPI, Groq, OpenRouter Free, Gemini, Anthropic, or OpenAI in **Settings → LLM Providers** for full LLM synthesis over these live retrieved sources.*`;
+  } else if (attachments && attachments.length > 0) {
+    const summaryList = attachments.map((a) => {
+      if (a.dataUrl) return `- 🖼️ **Image:** \`${a.name}\` (${a.mimeType || 'image'}, ${Math.round((a.size || 0) / 1024)} KB) — ready for Vision LLM analysis`;
+      const lines = (a.content || '').split('\n').length;
+      const preview = (a.content || '').slice(0, 600);
+      return `- 📄 **File:** \`${a.name}\` (${lines} lines, ${a.size || preview.length} bytes)\n\`\`\`\n${preview}${preview.length >= 600 ? '\n...' : ''}\n\`\`\``;
+    }).join('\n\n');
+    response = `### 📎 Attached Context Received (${attachments.length} item${attachments.length > 1 ? 's' : ''})\n\n${summaryList}\n\n---\n*Your prompt:* **“${prompt}”**\n\nTo run full vision/reasoning on attached files and screenshots, select **FreeLLMAPI**, **Anthropic**, **OpenRouter Free**, **Gemini**, or **Groq** in the model picker below (or **Settings → LLM & FreeLLMAPI**).`;
   } else if (/https?:\/\/[^\s]+/.test(prompt)) {
     const url = prompt.match(/https?:\/\/[^\s"'<>]+/)[0];
     await onToolStep({ actionType: 'web_fetch', title: `Browser Subagent visiting ${url}`, targetLocation: url, openedResource: `🌐 ${url}` });

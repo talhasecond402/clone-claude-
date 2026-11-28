@@ -55,6 +55,12 @@ export default function App() {
   const [codeTargetFile, setCodeTargetFile] = useState<string | null>(null);
   const [externalDraft, setExternalDraft] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [toast, setToast] = useState<{ text: string; tone: 'success' | 'error' } | null>(null);
+
+  const notify = useCallback((text: string, tone: 'success' | 'error' = 'success') => {
+    setToast({ text, tone });
+    setTimeout(() => setToast((cur) => (cur?.text === text ? null : cur)), 3200);
+  }, []);
 
   const loadBootstrap = useCallback(async () => {
     try {
@@ -132,32 +138,52 @@ export default function App() {
   };
 
   const handleDeleteConversation = async (id: string) => {
-    await api.deleteConversation(id);
-    setConversations((prev) => prev.filter((c) => c.id !== id));
-    if (activeConversation?.id === id) { setActiveConversation(null); setMessages([]); }
+    try {
+      await api.deleteConversation(id);
+      setConversations((prev) => prev.filter((c) => c.id !== id));
+      if (activeConversation?.id === id) { setActiveConversation(null); setMessages([]); }
+      notify('Conversation deleted');
+    } catch (e: any) {
+      notify(e.message || 'Delete failed', 'error');
+    }
   };
 
   const handleRenameConversation = async (id: string, title: string) => {
-    const updated = await api.updateConversation(id, { title });
-    setConversations((prev) => prev.map((c) => (c.id === id ? updated : c)));
-    if (activeConversation?.id === id) setActiveConversation(updated);
+    try {
+      const updated = await api.updateConversation(id, { title });
+      setConversations((prev) => prev.map((c) => (c.id === id ? updated : c)));
+      if (activeConversation?.id === id) setActiveConversation(updated);
+      notify('Chat renamed ✓');
+    } catch (e: any) {
+      notify(e.message || 'Rename failed', 'error');
+    }
   };
 
   const handleTogglePinConversation = async (id: string, pinned: boolean) => {
-    const updated = await api.updateConversation(id, { pinned });
-    setConversations((prev) => prev.map((c) => (c.id === id ? updated : c)));
-    if (activeConversation?.id === id) setActiveConversation(updated);
+    try {
+      const updated = await api.updateConversation(id, { pinned });
+      setConversations((prev) => prev.map((c) => (c.id === id ? updated : c)));
+      if (activeConversation?.id === id) setActiveConversation(updated);
+      notify(pinned ? 'Chat starred ★' : 'Removed from starred');
+    } catch (e: any) {
+      notify(e.message || 'Could not update star', 'error');
+    }
   };
 
   const handleExportConversation = async (id: string) => {
-    const data = await api.exportConversation(id, 'md');
-    const blob = new Blob([data.markdown || ''], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = data.filename || 'verdant-chat.md';
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      const data = await api.exportConversation(id, 'md');
+      const blob = new Blob([data.markdown || ''], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = data.filename || 'verdant-chat.md';
+      a.click();
+      URL.revokeObjectURL(url);
+      notify(`Exported ${data.filename || 'chat.md'} ✓`);
+    } catch (e: any) {
+      notify(e.message || 'Export failed', 'error');
+    }
   };
 
   const handleOpenArtifactById = async (id: string) => {
@@ -169,37 +195,59 @@ export default function App() {
     if (hit) setActiveArtifact(hit);
   };
 
-  const handleOpenCodeAsArtifact = (code: string, lang: string) => {
+  const handleOpenCodeAsArtifact = async (code: string, lang: string) => {
     const type: Artifact['artifact_type'] =
       lang === 'html' ? 'html' : lang === 'svg' ? 'svg' : lang === 'mermaid' ? 'mermaid' : lang === 'jsx' || lang === 'tsx' ? 'react' : 'code';
     const temp: Artifact = {
       id: `inline-${Date.now()}`,
-      title: `${lang.toUpperCase()} Snippet`,
+      conversation_id: activeConversation?.id || null,
+      title: `${lang.toUpperCase()} Artifact`,
       artifact_type: type,
       language: lang,
       content: code,
       version: 1,
     };
     setActiveArtifact(temp);
+    try {
+      const saved = await api.createArtifact({
+        conversation_id: activeConversation?.id || null,
+        title: temp.title,
+        artifact_type: temp.artifact_type,
+        language: temp.language,
+        content: temp.content,
+      });
+      setActiveArtifact(saved);
+      setArtifacts((prev) => [saved, ...prev.filter((a) => a.id !== saved.id)]);
+    } catch {}
   };
 
   const handleSaveToMemory = async (content: string) => {
-    await api.createMemory({ category: 'chat-insight', content, source: 'chat' });
-    await loadBootstrap();
+    try {
+      await api.createMemory({ category: 'chat-insight', content, source: 'chat' });
+      await loadBootstrap();
+      notify('Saved insight to persistent Memory ✓');
+    } catch (e: any) {
+      notify(e.message || 'Could not save to memory', 'error');
+    }
   };
 
   const handleDispatchSwarm = async (mission: string, targetPath?: string) => {
     setMode('agents');
-    const run = await api.launchAgentRun({
-      title: mission.slice(0, 68),
-      mission,
-      mode: 'agents',
-      workspacePath,
-      targetInspectPath: targetPath || '/home/user/rea',
-      autonomyMode: 'autonomous',
-    });
-    await loadBootstrap();
-    setSelectedRunId(run.id);
+    try {
+      const run = await api.launchAgentRun({
+        title: mission.slice(0, 68),
+        mission,
+        mode: 'agents',
+        workspacePath,
+        targetInspectPath: targetPath || '/home/user/rea',
+        autonomyMode: 'autonomous',
+      });
+      await loadBootstrap();
+      setSelectedRunId(run.id);
+      notify('Multi-Agent Swarm launched ✓');
+    } catch (e: any) {
+      notify(e.message || 'Could not launch swarm', 'error');
+    }
   };
 
   const activeProvider = providers.find((p) => p.is_active) || providers[0];
@@ -252,6 +300,7 @@ export default function App() {
               memories={memories}
               styles={styles}
               prompts={prompts}
+              capabilities={capabilities}
               workspacePath={workspacePath}
               displayName={profile.displayName}
               externalDraft={externalDraft}
@@ -274,6 +323,7 @@ export default function App() {
               onDispatchSwarm={(m) => handleDispatchSwarm(m)}
               onOpenSettings={openSettings}
               onExportConversation={handleExportConversation}
+              onNotify={notify}
             />
             {activeArtifact && (
               <ArtifactDrawer
@@ -385,6 +435,18 @@ export default function App() {
         onUsePrompt={(prompt) => { setMode('chat'); setExternalDraft(prompt); }}
         onOpenSettings={() => openSettings('general')}
       />
+
+      {toast && (
+        <div
+          className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl shadow-lg border text-xs font-medium flex items-center gap-2 transition-all ${
+            toast.tone === 'success'
+              ? 'v-surface border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+              : 'bg-red-600 text-white border-red-500'
+          }`}
+        >
+          <span>{toast.text}</span>
+        </div>
+      )}
     </div>
   );
 }

@@ -62,6 +62,7 @@ interface ChatViewProps {
   memories: Memory[];
   styles: WritingStyle[];
   prompts: PromptTemplate[];
+  capabilities: Record<string, boolean>;
   workspacePath: string;
   displayName: string;
   externalDraft: string | null;
@@ -75,7 +76,48 @@ interface ChatViewProps {
   onDispatchSwarm: (mission: string) => void;
   onOpenSettings: (tab?: string) => void;
   onExportConversation: (id: string) => Promise<void>;
+  onNotify?: (msg: string, tone?: 'success' | 'error') => void;
 }
+
+const CodeBlock: React.FC<{
+  lang: string;
+  code: string;
+  className?: string;
+  onOpenArtifact: (code: string, lang: string) => void;
+}> = ({ lang, code, className, onOpenArtifact }) => {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="my-3 rounded-xl overflow-hidden border border-black/10 dark:border-white/10 bg-[#1e1e1c]">
+      <div className="px-3.5 py-1.5 bg-[#2a2a27] border-b border-white/10 flex items-center justify-between text-[11px] font-mono text-[#b5b3ab]">
+        <span>{lang}</span>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => onOpenArtifact(code, lang)}
+            className="hover:text-emerald-400 flex items-center gap-1 transition"
+          >
+            <Sparkles className="w-3 h-3" /> Artifact
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              try { await navigator.clipboard.writeText(code); } catch {}
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1600);
+            }}
+            className="hover:text-white flex items-center gap-1 transition"
+          >
+            {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+            {copied ? 'Copied' : 'Copy'}
+          </button>
+        </div>
+      </div>
+      <pre className="!m-0 !rounded-none !border-0">
+        <code className={className}>{code}</code>
+      </pre>
+    </div>
+  );
+};
 
 const CATEGORY_PROMPTS: Record<string, Array<{ title: string; prompt: string }>> = {
   Write: [
@@ -121,6 +163,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   memories,
   styles,
   prompts,
+  capabilities,
   workspacePath,
   displayName,
   externalDraft,
@@ -134,6 +177,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onDispatchSwarm,
   onOpenSettings,
   onExportConversation,
+  onNotify,
 }) => {
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
@@ -186,7 +230,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     setSelectedProjectId(conversation?.project_id || '');
     if (conversation?.writing_style) setWritingStyle(conversation.writing_style);
+    if (conversation?.thinking_budget) setThinkingBudget(conversation.thinking_budget);
   }, [conversation?.id]);
+
+  // Sync Settings → Capabilities toggles into live ChatView state
+  useEffect(() => {
+    if (!capabilities || Object.keys(capabilities).length === 0) return;
+    if (typeof capabilities.memory === 'boolean') setMemoryEnabled(capabilities.memory);
+    if (typeof capabilities.reaMcp === 'boolean') setReaEnabled(capabilities.reaMcp);
+    if (typeof capabilities.autoTools === 'boolean') setAgenticTools(capabilities.autoTools);
+    if (capabilities.extendedThinking === false) setThinkingBudget('off');
+    else if (capabilities.extendedThinking === true && thinkingBudget === 'off') setThinkingBudget('medium');
+    if (capabilities.webSearch === false) setWebSearchEnabled(false);
+    if (capabilities.deepResearch === false) setDeepResearch(false);
+  }, [capabilities]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (externalDraft) {
@@ -300,7 +365,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const handleSend = async (customPrompt?: string, overrideWebSearch?: boolean, overrideDeep?: boolean) => {
-    const text = (customPrompt ?? input).trim();
+    const rawText = (customPrompt ?? input).trim();
+    const currentAttachments = attachments;
+    const text = rawText || (currentAttachments.length > 0 ? 'Analyze the attached file(s).' : '');
     if (!text || streaming) return;
 
     // Built-in /compact command
@@ -312,14 +379,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     setInput('');
     setActiveCategory(null);
+    setPlusMenuOpen(false);
     setStreaming(true);
     setStreamContent('');
     setStreamThinking('');
     setStreamTools([]);
     setStreamSources([]);
     setStreamMeta({});
-
-    const currentAttachments = attachments;
     setAttachments([]);
 
     const tempUserId = `temp-u-${Date.now()}`;
@@ -337,6 +403,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     const controller = new AbortController();
     abortRef.current = controller;
+
+    // Local accumulators avoid stale React closure if user clicks Stop (■)
+    let accContent = '';
+    let accThinking = '';
+    let activeConvId = conversation?.id || '';
 
     await streamChat(
       {
@@ -356,12 +427,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
         deepResearch: overrideDeep ?? deepResearch,
       },
       {
-        onConversation: (conv) => onConversationCreated(conv),
+        onConversation: (conv) => {
+          activeConvId = conv.id;
+          onConversationCreated(conv);
+        },
         onUserMessage: (savedUser) => {
           setMessages((prev) => prev.map((m) => (m.id === tempUserId ? savedUser : m)));
         },
-        onThinking: (delta) => setStreamThinking((prev) => prev + delta),
-        onDelta: (delta) => setStreamContent((prev) => prev + delta),
+        onThinking: (delta) => {
+          accThinking += delta;
+          setStreamThinking(accThinking);
+        },
+        onDelta: (delta) => {
+          accContent += delta;
+          setStreamContent(accContent);
+        },
         onToolStep: (st) => setStreamTools((prev) => [...prev, st]),
         onSources: (srcs) => setStreamSources(srcs),
         onMeta: (m) => setStreamMeta((prev) => ({ ...prev, ...m })),
@@ -369,15 +449,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
         onDone: (data) => {
           if (data?.message) {
             setMessages((prev) => [...prev, data.message]);
-          } else if (data?.aborted && streamContent) {
+          } else if (data?.aborted) {
             setMessages((prev) => [
               ...prev,
               {
                 id: `stopped-${Date.now()}`,
-                conversation_id: conversation?.id || 'stopped',
+                conversation_id: activeConvId || 'stopped',
                 role: 'assistant',
-                content: streamContent + '\n\n*(Generation stopped)*',
-                thinking: streamThinking,
+                content: (accContent ? accContent + '\n\n' : '') + '*(Generation stopped)*',
+                thinking: accThinking,
                 created_at: new Date().toISOString(),
               },
             ]);
@@ -394,12 +474,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
             ...prev,
             {
               id: `err-${Date.now()}`,
-              conversation_id: conversation?.id || 'err',
+              conversation_id: activeConvId || 'err',
               role: 'assistant',
               content: `**Error:** ${err}`,
               created_at: new Date().toISOString(),
             },
           ]);
+          onNotify?.(err, 'error');
           setStreaming(false);
           abortRef.current = null;
         },
@@ -448,6 +529,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     try {
       const res = await api.compactConversation(conversation.id);
       if (res.messages) setMessages(res.messages);
+      onNotify?.(res.compacted ? 'Context compacted cleanly' : 'Conversation is already compact');
+    } catch (e: any) {
+      onNotify?.(e.message || 'Compact failed', 'error');
     } finally {
       setCompacting(false);
     }
@@ -549,16 +633,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <input ref={imageInputRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { if (e.target.files) processFiles(e.target.files); e.target.value = ''; }} />
 
             {/* Authentic `+` Attachment & Tools Popover */}
-            <div className="relative">
+            <div className="relative" onClick={(e) => e.stopPropagation()}>
               <button
-                onClick={() => setPlusMenuOpen((v) => !v)}
-                className="p-1.5 rounded-lg border v-border hover:bg-black/5 dark:hover:bg-white/5 v-text-sub transition"
+                type="button"
+                onClick={(e) => { e.stopPropagation(); setPlusMenuOpen((v) => !v); }}
+                className={`p-1.5 rounded-lg border transition ${
+                  plusMenuOpen
+                    ? 'border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                    : 'v-border hover:bg-black/5 dark:hover:bg-white/5 v-text-sub'
+                }`}
                 title="Add files, images, or tools"
               >
                 <Plus className="w-4 h-4" />
               </button>
               {plusMenuOpen && (
-                <div className="absolute bottom-full mb-2 left-0 z-30 w-52 rounded-xl v-surface border v-border shadow-xl py-1.5 text-xs">
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute bottom-full mb-2 left-0 z-40 w-56 rounded-xl v-surface border v-border shadow-xl py-1.5 text-xs"
+                >
                   <button
                     onClick={() => { fileInputRef.current?.click(); setPlusMenuOpen(false); }}
                     className="w-full px-3 py-2 text-left hover:bg-black/5 dark:hover:bg-white/5 v-text flex items-center gap-2"
@@ -639,7 +731,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
             {/* Extended Thinking Toggle */}
             <button
-              onClick={() => setThinkingBudget((b) => (b === 'off' ? 'medium' : b === 'medium' ? 'high' : b === 'high' ? 'max' : 'off'))}
+              type="button"
+              onClick={async () => {
+                const next = thinkingBudget === 'off' ? 'medium' : thinkingBudget === 'medium' ? 'high' : thinkingBudget === 'high' ? 'max' : 'off';
+                setThinkingBudget(next);
+                if (conversation) {
+                  try {
+                    const upd = await api.updateConversation(conversation.id, { thinking_budget: next });
+                    onConversationUpdated(upd);
+                  } catch {}
+                }
+              }}
               className={`px-2 py-1 rounded-lg border text-[11.5px] font-medium flex items-center gap-1 transition ${
                 thinkingBudget !== 'off'
                   ? 'v-accent-soft text-emerald-700 dark:text-emerald-300'
@@ -656,11 +758,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
             {/* Writing Style Selector (Built-in + Custom Styles!) */}
             <select
               value={writingStyle}
-              onChange={(e) => {
+              onChange={async (e) => {
                 if (e.target.value === '__create__') {
                   onOpenSettings('styles');
                 } else {
-                  setWritingStyle(e.target.value);
+                  const nextStyle = e.target.value;
+                  setWritingStyle(nextStyle);
+                  if (conversation) {
+                    try {
+                      const upd = await api.updateConversation(conversation.id, { writing_style: nextStyle });
+                      onConversationUpdated(upd);
+                    } catch {}
+                  }
                 }
               }}
               title="Choose Claude Writing Style"
@@ -720,6 +829,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
             {streaming ? (
               <button
+                type="button"
                 onClick={handleStop}
                 title="Stop generating"
                 className="w-8 h-8 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center shadow-sm transition"
@@ -728,8 +838,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </button>
             ) : (
               <button
+                type="button"
                 onClick={() => handleSend()}
-                disabled={!input.trim()}
+                disabled={!input.trim() && attachments.length === 0}
                 title="Send message (Enter)"
                 className="w-8 h-8 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center shadow-sm transition disabled:opacity-35 disabled:cursor-not-allowed"
               >
@@ -751,30 +862,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         if (inline || !match) {
           return <code className={className} {...props}>{children}</code>;
         }
-        const lang = match[1];
         return (
-          <div className="my-3 rounded-xl overflow-hidden border border-black/10 dark:border-white/10 bg-[#1e1e1c]">
-            <div className="px-3.5 py-1.5 bg-[#2a2a27] border-b border-white/10 flex items-center justify-between text-[11px] font-mono text-[#b5b3ab]">
-              <span>{lang}</span>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => onOpenCodeAsArtifact(codeStr, lang)}
-                  className="hover:text-emerald-400 flex items-center gap-1 transition"
-                >
-                  <Sparkles className="w-3 h-3" /> Artifact
-                </button>
-                <button
-                  onClick={() => navigator.clipboard.writeText(codeStr)}
-                  className="hover:text-white flex items-center gap-1 transition"
-                >
-                  <Copy className="w-3 h-3" /> Copy
-                </button>
-              </div>
-            </div>
-            <pre className="!m-0 !rounded-none !border-0">
-              <code className={className} {...props}>{children}</code>
-            </pre>
-          </div>
+          <CodeBlock
+            lang={match[1]}
+            code={codeStr}
+            className={className}
+            onOpenArtifact={onOpenCodeAsArtifact}
+          />
         );
       },
     }),
@@ -1025,10 +1119,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               <Pencil className="w-3 h-3" /> Edit
                             </button>
                             <button
-                              onClick={() => navigator.clipboard.writeText(m.content)}
+                              onClick={async () => {
+                                try { await navigator.clipboard.writeText(m.content); } catch {}
+                                setCopiedId(m.id);
+                                setTimeout(() => setCopiedId(null), 1500);
+                              }}
                               className="px-2 py-0.5 rounded-md hover:bg-black/5 dark:hover:bg-white/5 text-[11px] v-text-muted flex items-center gap-1"
                             >
-                              <Copy className="w-3 h-3" /> Copy
+                              {copiedId === m.id ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                              {copiedId === m.id ? 'Copied' : 'Copy'}
                             </button>
                           </div>
                         </>

@@ -41,6 +41,8 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
   const [schedule, setSchedule] = useState('On demand');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(tasks[0]?.id || null);
   const [creating, setCreating] = useState(false);
+  const [runningTaskId, setRunningTaskId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [liveSteps, setLiveSteps] = useState<AgentStep[]>([]);
   const [pendingStep, setPendingStep] = useState<AgentStep | null>(null);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
@@ -108,6 +110,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
   const handleCreateAndRun = async (runNow = true) => {
     if (!goal.trim()) return;
     setCreating(true);
+    setErrorMsg(null);
     try {
       const created = await api.createCoworkTask({
         title: title.trim() || goal.trim().slice(0, 52),
@@ -120,20 +123,36 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
       setGoal('');
       setSelectedTaskId(created.id);
       if (runNow) {
-        const res = await api.runCoworkTask(created.id, autonomy);
-        setActiveRunId(res.run.id);
+        setRunningTaskId(created.id);
+        try {
+          const res = await api.runCoworkTask(created.id, autonomy);
+          setActiveRunId(res.run.id);
+        } finally {
+          setRunningTaskId(null);
+        }
       }
       await onRefresh();
+    } catch (e: any) {
+      setErrorMsg(e.message || 'Could not start Cowork task');
     } finally {
       setCreating(false);
     }
   };
 
   const handleRunExisting = async (task: CoworkTask) => {
+    if (runningTaskId) return;
     setSelectedTaskId(task.id);
-    const res = await api.runCoworkTask(task.id, task.autonomy_mode);
-    setActiveRunId(res.run.id);
-    await onRefresh();
+    setRunningTaskId(task.id);
+    setErrorMsg(null);
+    try {
+      const res = await api.runCoworkTask(task.id, task.autonomy_mode);
+      setActiveRunId(res.run.id);
+      await onRefresh();
+    } catch (e: any) {
+      setErrorMsg(e.message || 'Could not run Cowork task');
+    } finally {
+      setRunningTaskId(null);
+    }
   };
 
   const handleApprove = async (approved: boolean, approveAll = false) => {
@@ -172,7 +191,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
           <select
             value={workspacePath}
             onChange={(e) => setWorkspacePath(e.target.value)}
-            className="text-xs font-mono px-2.5 py-1.5 rounded-lg v-surface border v-border text-emerald-400 outline-none"
+            className="text-xs font-mono px-2.5 py-1.5 rounded-lg v-surface border v-border text-emerald-700 dark:text-emerald-400 outline-none"
           >
             <option value="/home/user/workspace">/home/user/workspace</option>
             <option value="/home/user/rea">/home/user/rea (morluto/rea)</option>
@@ -191,9 +210,14 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
         {/* Left Column: Task Creator + Task Queue */}
         <div className="w-[380px] border-r v-border v-rail flex flex-col overflow-hidden">
           <div className="p-4 border-b v-border space-y-2.5">
-            <div className="text-xs font-semibold text-emerald-400 flex items-center gap-1.5">
+            <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5" /> Assign New Cowork Task
             </div>
+            {errorMsg && (
+              <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-[11px] text-red-700 dark:text-red-300">
+                {errorMsg}
+              </div>
+            )}
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
@@ -286,13 +310,14 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
                     </span>
                     <div className="flex items-center gap-1.5">
                       <button
+                        disabled={runningTaskId === t.id}
                         onClick={(e) => {
                           e.stopPropagation();
                           handleRunExisting(t);
                         }}
-                        className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium flex items-center gap-1"
+                        className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium flex items-center gap-1 disabled:opacity-50"
                       >
-                        <Play className="w-2.5 h-2.5" /> Run
+                        <Play className="w-2.5 h-2.5" /> {runningTaskId === t.id ? 'Running...' : 'Run'}
                       </button>
                       <button
                         onClick={async (e) => {
@@ -331,15 +356,16 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <button
+                    disabled={runningTaskId === selectedTask.id}
                     onClick={() => handleRunExisting(selectedTask)}
-                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5"
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
                   >
-                    <Play className="w-3.5 h-3.5" /> Run Now
+                    <Play className="w-3.5 h-3.5" /> {runningTaskId === selectedTask.id ? 'Running...' : 'Run Now'}
                   </button>
                   {(activeRunId || selectedTask.agent_run_id) && (
                     <button
                       onClick={() => onInspectRun((activeRunId || selectedTask.agent_run_id)!)}
-                      className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/35 text-xs font-semibold flex items-center gap-1.5"
+                      className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-400 border border-emerald-500/35 text-xs font-semibold flex items-center gap-1.5"
                     >
                       <Network className="w-3.5 h-3.5" /> Open in Multi-Agent Inspector
                     </button>
@@ -387,11 +413,11 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
               {/* Plan Checklist & Touched Deliverables Grid */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <div className="p-4 rounded-2xl v-surface border v-border space-y-2.5">
-                  <div className="text-xs font-semibold text-emerald-400">Autonomous Execution Plan</div>
+                  <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">Autonomous Execution Plan</div>
                   {(selectedTask.plan || []).map((step, i) => (
                     <div key={step.id || i} className="flex items-center gap-2.5 text-xs py-1">
                       {step.status === 'done' ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                       ) : (
                         <Clock className="w-4 h-4 v-text-muted shrink-0" />
                       )}
@@ -401,7 +427,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
                 </div>
 
                 <div className="p-4 rounded-2xl v-surface border v-border space-y-2.5">
-                  <div className="text-xs font-semibold text-emerald-400">
+                  <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                     Deliverables & Touched Files ({(selectedTask.files_touched || []).length})
                   </div>
                   {(selectedTask.files_touched || []).length === 0 ? (
@@ -414,10 +440,10 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
                         className="w-full text-left p-2.5 rounded-xl v-elevated border v-border hover:border-emerald-500/40 flex items-center justify-between gap-2 transition"
                       >
                         <div className="flex items-center gap-2 min-w-0">
-                          <FileCode2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <FileCode2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                           <span className="text-xs font-mono v-text truncate">{f.path}</span>
                         </div>
-                        <span className="text-[10px] font-mono text-emerald-400 shrink-0">
+                        <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 shrink-0">
                           +{f.added || 0} / -{f.removed || 0}
                         </span>
                       </button>
@@ -429,13 +455,13 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
               {/* Live Granular Step Stream */}
               <div className="p-4 rounded-2xl v-surface border v-border space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-emerald-400">
+                  <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                     Live Cowork Activity Trace ({liveSteps.length} steps)
                   </span>
                   {(activeRunId || selectedTask.agent_run_id) && (
                     <button
                       onClick={() => onInspectRun((activeRunId || selectedTask.agent_run_id)!)}
-                      className="text-[11px] text-emerald-400 hover:underline"
+                      className="text-[11px] text-emerald-700 dark:text-emerald-400 hover:underline"
                     >
                       View full graph & opened files →
                     </button>

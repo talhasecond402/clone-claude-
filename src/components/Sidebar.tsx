@@ -109,9 +109,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   runningAgentsCount,
   displayName,
 }) => {
-  const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [menuState, setMenuState] = useState<{ id: string; top: number; left: number } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
+
+  React.useEffect(() => {
+    if (!menuState) return;
+    const close = () => setMenuState(null);
+    window.addEventListener('click', close);
+    window.addEventListener('resize', close);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('resize', close);
+    };
+  }, [menuState]);
 
   const primaryNav: Array<{ id: AppMode; label: string; icon: React.ReactNode; badge?: string }> = [
     { id: 'chat', label: 'Chats', icon: <MessageSquare className="w-4 h-4" /> },
@@ -143,7 +154,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       className={`h-full v-rail border-r v-border flex flex-col transition-all duration-200 shrink-0 select-none ${
         collapsed ? 'w-[60px]' : 'w-[262px]'
       }`}
-      onClick={() => menuOpenId && setMenuOpenId(null)}
+      onClick={() => menuState && setMenuState(null)}
     >
       {/* Top Claude Brand Header */}
       <div className="h-12 px-3 flex items-center justify-between shrink-0">
@@ -268,63 +279,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         <>
                           <span className="truncate flex-1">{c.title}</span>
                           <button
+                            type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setMenuOpenId(menuOpenId === c.id ? null : c.id);
+                              if (menuState?.id === c.id) {
+                                setMenuState(null);
+                                return;
+                              }
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const menuHeight = 165;
+                              const top = rect.bottom + menuHeight > window.innerHeight
+                                ? Math.max(12, rect.top - menuHeight)
+                                : rect.bottom + 4;
+                              const left = Math.min(window.innerWidth - 175, Math.max(12, rect.right - 155));
+                              setMenuState({ id: c.id, top, left });
                             }}
-                            className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 v-text-muted transition"
+                            className={`${isActive || menuState?.id === c.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'} p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 v-text-muted transition`}
                             title="Chat options"
                           >
                             <MoreHorizontal className="w-3.5 h-3.5" />
                           </button>
                         </>
-                      )}
-
-                      {menuOpenId === c.id && (
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          className="absolute right-2 top-8 z-30 w-40 rounded-xl v-surface border v-border shadow-lg py-1 text-xs"
-                        >
-                          <button
-                            onClick={() => {
-                              onTogglePinConversation(c.id, !c.pinned);
-                              setMenuOpenId(null);
-                            }}
-                            className="w-full px-3 py-1.5 text-left hover:bg-black/5 dark:hover:bg-white/5 v-text flex items-center gap-2"
-                          >
-                            <Star className={`w-3.5 h-3.5 ${c.pinned ? 'text-emerald-600 fill-emerald-600' : 'v-text-muted'}`} />
-                            {c.pinned ? 'Unstar' : 'Star'}
-                          </button>
-                          <button
-                            onClick={() => {
-                              setEditingId(c.id);
-                              setEditDraft(c.title);
-                              setMenuOpenId(null);
-                            }}
-                            className="w-full px-3 py-1.5 text-left hover:bg-black/5 dark:hover:bg-white/5 v-text flex items-center gap-2"
-                          >
-                            <Pencil className="w-3.5 h-3.5 v-text-muted" /> Rename
-                          </button>
-                          <button
-                            onClick={() => {
-                              onExportConversation(c.id);
-                              setMenuOpenId(null);
-                            }}
-                            className="w-full px-3 py-1.5 text-left hover:bg-black/5 dark:hover:bg-white/5 v-text flex items-center gap-2"
-                          >
-                            <Download className="w-3.5 h-3.5 v-text-muted" /> Export .md
-                          </button>
-                          <div className="my-1 border-t v-border" />
-                          <button
-                            onClick={() => {
-                              onDeleteConversation(c.id);
-                              setMenuOpenId(null);
-                            }}
-                            className="w-full px-3 py-1.5 text-left hover:bg-red-500/10 text-red-600 dark:text-red-400 flex items-center gap-2"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" /> Delete
-                          </button>
-                        </div>
                       )}
                     </div>
                   );
@@ -336,6 +311,63 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ) : (
         <div className="flex-1" />
       )}
+
+      {/* Viewport-Safe Fixed Chat Context Menu (Never Clipped!) */}
+      {menuState && (() => {
+        const target = conversations.find((x) => x.id === menuState.id);
+        if (!target) return null;
+        return (
+          <div
+            style={{ top: menuState.top, left: menuState.left }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-50 w-40 rounded-xl v-surface border v-border shadow-xl py-1 text-xs"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                onTogglePinConversation(target.id, !target.pinned);
+                setMenuState(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-black/5 dark:hover:bg-white/5 v-text flex items-center gap-2"
+            >
+              <Star className={`w-3.5 h-3.5 ${target.pinned ? 'text-emerald-600 fill-emerald-600' : 'v-text-muted'}`} />
+              {target.pinned ? 'Unstar' : 'Star'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingId(target.id);
+                setEditDraft(target.title);
+                setMenuState(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-black/5 dark:hover:bg-white/5 v-text flex items-center gap-2"
+            >
+              <Pencil className="w-3.5 h-3.5 v-text-muted" /> Rename
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onExportConversation(target.id);
+                setMenuState(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-black/5 dark:hover:bg-white/5 v-text flex items-center gap-2"
+            >
+              <Download className="w-3.5 h-3.5 v-text-muted" /> Export .md
+            </button>
+            <div className="my-1 border-t v-border" />
+            <button
+              type="button"
+              onClick={() => {
+                onDeleteConversation(target.id);
+                setMenuState(null);
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-red-500/10 text-red-600 dark:text-red-400 flex items-center gap-2"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Delete
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Authentic Claude User Profile & Settings Footer */}
       <div className="p-2 border-t v-border shrink-0">

@@ -30,6 +30,7 @@ export const CustomAgentModal: React.FC<Props> = ({ open, onClose, onCreated }) 
   );
   const [tools, setTools] = useState<string[]>(['rea_inspect_app', 'search_code', 'web_browse']);
   const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
 
   if (!open) return null;
 
@@ -40,6 +41,7 @@ export const CustomAgentModal: React.FC<Props> = ({ open, onClose, onCreated }) 
   const handleCreate = async () => {
     if (!name.trim()) return;
     setSaving(true);
+    setErr(null);
     try {
       await api.createCustomSubagent({
         name: name.trim(),
@@ -52,17 +54,25 @@ export const CustomAgentModal: React.FC<Props> = ({ open, onClose, onCreated }) 
       await onCreated();
       setName('');
       onClose();
+    } catch (e: any) {
+      setErr(e.message || 'Could not create custom subagent');
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-lg rounded-2xl v-canvas border v-border shadow-2xl overflow-hidden">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg rounded-2xl v-canvas border v-border shadow-2xl overflow-hidden"
+      >
         <div className="px-5 py-3.5 border-b v-border v-rail flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
+            <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
               <Bot className="w-4 h-4" />
             </div>
             <div>
@@ -70,12 +80,17 @@ export const CustomAgentModal: React.FC<Props> = ({ open, onClose, onCreated }) 
               <p className="text-[11px] v-text-muted">Saved to Supabase & spawnable in any Multi-Agent Swarm</p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg v-text-muted hover:text-emerald-400">
+          <button onClick={onClose} className="p-1.5 rounded-lg v-text-muted hover:v-text">
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="p-5 space-y-4">
+          {err && (
+            <div className="p-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-700 dark:text-red-300">
+              {err}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-[11px] uppercase font-semibold v-text-muted mb-1">Agent Name</label>

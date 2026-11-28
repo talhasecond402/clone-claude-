@@ -89,7 +89,10 @@ export const CodeView: React.FC<CodeViewProps> = ({
     try {
       const g = await api.gitInfo(dir);
       setGitData(g);
-    } catch {}
+      return g;
+    } catch {
+      return null;
+    }
   };
 
   useEffect(() => {
@@ -121,6 +124,9 @@ export const CodeView: React.FC<CodeViewProps> = ({
       setSaveNotice(`Saved (+${res.added}/-${res.removed})`);
       setTimeout(() => setSaveNotice(''), 2500);
       loadGit(workspacePath);
+    } catch (e: any) {
+      setSaveNotice(`Error: ${e.message || 'Write failed'}`);
+      setTimeout(() => setSaveNotice(''), 3500);
     } finally {
       setSaving(false);
     }
@@ -187,13 +193,13 @@ export const CodeView: React.FC<CodeViewProps> = ({
 
     if (text.startsWith('/git')) {
       setLeftTab('git');
-      await loadGit(workspacePath);
+      const freshGit = await loadGit(workspacePath);
       setCodeMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
-          content: gitData?.isRepo
-            ? `Git Branch: \`${gitData.branch}\` · Modified files: ${gitData.status?.length || 0} · Latest: \`${gitData.log?.[0]?.hash} ${gitData.log?.[0]?.message}\``
+          content: freshGit?.isRepo
+            ? `Git Branch: \`${freshGit.branch}\` · Modified files: ${freshGit.status?.length || 0} · Latest: \`${freshGit.log?.[0]?.hash} ${freshGit.log?.[0]?.message}\``
             : `\`${workspacePath}\` is not currently a Git repository. Switch folder to \`/home/user/rea\` or \`/home/user/verdant-desktop\` to inspect Git history.`,
           meta: 'git-inspector',
         },
@@ -235,6 +241,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
     await streamChat(
       {
         conversationId: null,
+        ephemeral: true,
         prompt: `[Claude Code · Mode: ${permissionMode.toUpperCase()} · Dir: ${workspacePath}${openFile ? ` · Open File: ${openFile.path}` : ''}]\n\n${text}`,
         providerId: activeProvider?.id,
         model: activeProvider?.default_model,
@@ -521,10 +528,10 @@ export const CodeView: React.FC<CodeViewProps> = ({
                       key={i}
                       className={
                         line.startsWith('+')
-                          ? 'bg-emerald-500/18 text-emerald-700 dark:text-emerald-400 px-2'
+                          ? 'bg-emerald-500/20 text-emerald-300 px-2'
                           : line.startsWith('-')
-                          ? 'bg-red-500/18 text-red-300 px-2'
-                          : 'text-zinc-400 px-2'
+                          ? 'bg-red-500/20 text-red-300 px-2'
+                          : 'text-zinc-300 px-2'
                       }
                     >
                       {line}
@@ -532,7 +539,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
                   ))}
                 </pre>
               ) : (
-                <div className="h-full flex items-center justify-center text-xs text-emerald-500/50">
+                <div className="h-full flex items-center justify-center text-xs text-emerald-300/60">
                   Edit and save a file to inspect its live unified diff here.
                 </div>
               )
@@ -544,7 +551,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
                 className="w-full h-full bg-transparent p-4 text-xs font-mono text-zinc-100 leading-6 outline-none resize-none"
               />
             ) : (
-              <div className="h-full flex flex-col items-center justify-center gap-2 text-xs text-emerald-500/50">
+              <div className="h-full flex flex-col items-center justify-center gap-2 text-xs text-emerald-300/60">
                 <FileCode2 className="w-8 h-8 opacity-40" />
                 Click any file in the Explorer to view, edit, diff, or capture REA evidence.
               </div>
@@ -562,27 +569,35 @@ export const CodeView: React.FC<CodeViewProps> = ({
                   <button
                     key={preset}
                     onClick={() => runCommand(preset)}
-                    className="px-2 py-0.5 rounded bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 font-mono text-[10px]"
+                    className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-mono text-[10px]"
                   >
                     {preset}
                   </button>
                 ))}
+                {termLogs.length > 0 && (
+                  <button
+                    onClick={() => setTermLogs([])}
+                    className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-zinc-300 font-mono text-[10px]"
+                  >
+                    Clear
+                  </button>
+                )}
               </div>
             </div>
 
             <div className="flex-1 overflow-y-auto px-3 py-2 font-mono text-[11px] space-y-2">
               {termLogs.length === 0 && (
-                <div className="text-emerald-500/40">Run real workspace commands below (e.g. ls -la, node src/demo-app.js, git log -n 5)...</div>
+                <div className="text-zinc-400">Run real workspace commands below (e.g. ls -la, node src/demo-app.js, git log -n 5)...</div>
               )}
               {termLogs.map((l, idx) => (
                 <div key={idx} className="space-y-0.5">
                   <div className="flex items-center gap-2 text-emerald-400">
                     <span>$ {l.cmd}</span>
-                    <span className={`text-[10px] px-1.5 rounded ${l.exitCode === 0 ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400' : 'bg-red-500/20 text-red-300'}`}>
+                    <span className={`text-[10px] px-1.5 rounded ${l.exitCode === 0 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}`}>
                       exit {l.exitCode} · {l.durationMs}ms
                     </span>
                   </div>
-                  {l.stdout && <pre className="text-zinc-100/85 whitespace-pre-wrap">{l.stdout}</pre>}
+                  {l.stdout && <pre className="text-zinc-100 whitespace-pre-wrap">{l.stdout}</pre>}
                   {l.stderr && <pre className="text-red-300 whitespace-pre-wrap">{l.stderr}</pre>}
                 </div>
               ))}

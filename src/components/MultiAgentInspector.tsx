@@ -114,9 +114,10 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [nodePositions, setNodePositions] = useState<Record<string, { x: number; y: number }>>({});
-  const dragState = useRef<{ kind: 'node' | 'pan' | null; key?: string; startX: number; startY: number; origX: number; origY: number }>({
-    kind: null, startX: 0, startY: 0, origX: 0, origY: 0,
+  const dragState = useRef<{ kind: 'node' | 'pan' | null; key?: string; startX: number; startY: number; origX: number; origY: number; moved?: boolean }>({
+    kind: null, startX: 0, startY: 0, origX: 0, origY: 0, moved: false,
   });
+  const suppressClickRef = useRef(false);
 
   const activeRunId = selectedRunId || runs[0]?.id || null;
 
@@ -302,7 +303,7 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
       case 'delegate':
         return { label: 'DELEGATE', icon: <GitFork className="w-3 h-3" />, cls: 'bg-emerald-400/15 text-emerald-800 dark:text-emerald-300 border-emerald-400/35' };
       case 'search':
-        return { label: 'SEARCH', icon: <Search className="w-3 h-3" />, cls: 'bg-teal-500/18 text-teal-200 border-teal-500/35' };
+        return { label: 'SEARCH', icon: <Search className="w-3 h-3" />, cls: 'bg-teal-500/18 text-teal-700 dark:text-teal-300 border-teal-500/35' };
       default:
         return { label: type.toUpperCase(), icon: <Activity className="w-3 h-3" />, cls: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/25' };
     }
@@ -327,6 +328,9 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
   const handleSvgMouseMove = (e: React.MouseEvent) => {
     const ds = dragState.current;
     if (!ds.kind) return;
+    if (Math.hypot(e.clientX - ds.startX, e.clientY - ds.startY) > 4) {
+      ds.moved = true;
+    }
     const dx = (e.clientX - ds.startX) / zoom;
     const dy = (e.clientY - ds.startY) / zoom;
     if (ds.kind === 'node' && ds.key) {
@@ -337,7 +341,11 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
   };
 
   const handleSvgMouseUp = () => {
-    dragState.current = { kind: null, startX: 0, startY: 0, origX: 0, origY: 0 };
+    if (dragState.current.moved) {
+      suppressClickRef.current = true;
+      setTimeout(() => { suppressClickRef.current = false; }, 60);
+    }
+    dragState.current = { kind: null, startX: 0, startY: 0, origX: 0, origY: 0, moved: false };
   };
 
   const renderPeekViewport = (step: AgentStep | null) => {
@@ -405,11 +413,11 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
                   <span className="w-2.5 h-2.5 rounded-full bg-amber-400/70" />
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-400/80" />
                 </div>
-                <div className="flex-1 px-2.5 py-1 rounded-md bg-[#1a1a18] border border-white/15 text-[11px] text-sky-700 dark:text-sky-400 flex items-center gap-1.5 truncate">
+                <div className="flex-1 px-2.5 py-1 rounded-md bg-[#1a1a18] border border-white/15 text-[11px] text-sky-300 flex items-center gap-1.5 truncate">
                   <Globe className="w-3 h-3 shrink-0 text-emerald-400" />
                   <span className="truncate">{out.finalUrl || out.url}</span>
                 </div>
-                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[10px]">
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px]">
                   HTTP {out.status} · {out.latencyMs}ms
                 </span>
                 <a
@@ -425,14 +433,14 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
 
               {/* Browser View Sub-Tabs */}
               <div className="px-3 py-1.5 bg-[#222220] border-b border-white/10 flex items-center justify-between text-[11px] shrink-0">
-                <span className="text-emerald-800 dark:text-emerald-300 truncate font-sans font-medium">{out.title}</span>
+                <span className="text-zinc-100 truncate font-sans font-medium">{out.title}</span>
                 <div className="flex items-center gap-1 shrink-0">
                   {(['visual', 'links', 'text'] as const).map((t) => (
                     <button
                       key={t}
                       onClick={() => setBrowserTab(t)}
                       className={`px-2 py-0.5 rounded capitalize text-[10px] ${
-                        browserTab === t ? 'bg-sky-600 text-white' : 'text-emerald-400/70 hover:text-emerald-700 dark:text-emerald-400'
+                        browserTab === t ? 'bg-sky-600 text-white' : 'text-zinc-300 hover:text-emerald-300'
                       }`}
                     >
                       {t === 'links' ? `Links (${(out.links || []).length})` : t}
@@ -454,8 +462,8 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
                   <div className="p-3 space-y-1.5 text-[11px]">
                     {(out.links || []).map((l: any, i: number) => (
                       <div key={i} className="p-2 rounded-lg bg-[#252522] border border-white/10 flex items-center justify-between gap-2">
-                        <span className="text-emerald-800 dark:text-emerald-300 font-sans truncate">{l.text}</span>
-                        <span className="text-sky-700 dark:text-sky-400 truncate max-w-[55%]">{l.href}</span>
+                        <span className="text-emerald-300 font-sans truncate">{l.text}</span>
+                        <span className="text-sky-300 truncate max-w-[55%]">{l.href}</span>
                       </div>
                     ))}
                   </div>
@@ -466,13 +474,13 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
                       <div className="space-y-1">
                         <div className="text-emerald-400 font-semibold">Headings Outline</div>
                         {out.headings.map((h: any, i: number) => (
-                          <div key={i} className="text-emerald-800 dark:text-emerald-300/90" style={{ paddingLeft: `${(h.level - 1) * 10}px` }}>
+                          <div key={i} className="text-emerald-300" style={{ paddingLeft: `${(h.level - 1) * 10}px` }}>
                             H{h.level}: {h.text}
                           </div>
                         ))}
                       </div>
                     )}
-                    <div className="text-zinc-100/85 whitespace-pre-wrap font-sans leading-relaxed border-t border-white/10 pt-2">
+                    <div className="text-zinc-100 whitespace-pre-wrap font-sans leading-relaxed border-t border-white/10 pt-2">
                       {out.textExcerpt}
                     </div>
                   </div>
@@ -485,12 +493,12 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-[11px] text-emerald-400 border-b border-white/10 pb-1.5">
                     <span>📄 {out.path} (Lines {out.startLine}–{out.endLine})</span>
-                    {out.sha256 && <span className="text-emerald-700 dark:text-emerald-400/80">sha256:{out.sha256.slice(0, 14)}</span>}
+                    {out.sha256 && <span className="text-emerald-300/80">sha256:{out.sha256.slice(0, 14)}</span>}
                   </div>
-                  <pre className="text-[11px] leading-5 text-zinc-100/90 whitespace-pre overflow-x-auto">
+                  <pre className="text-[11px] leading-5 text-zinc-100 whitespace-pre overflow-x-auto">
                     {(out.excerpt || '').split('\n').map((line: string, idx: number) => (
                       <div key={idx} className="flex gap-3 hover:bg-emerald-500/10 px-1 rounded">
-                        <span className="w-8 text-right text-emerald-500/40 select-none">{(out.startLine || 1) + idx}</span>
+                        <span className="w-8 text-right text-zinc-500 select-none">{(out.startLine || 1) + idx}</span>
                         <span>{line}</span>
                       </div>
                     ))}
@@ -500,12 +508,12 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
 
               {out.kind === 'diff' && (
                 <div className="space-y-2">
-                  <div className="text-[11px] text-emerald-700 dark:text-lime-400 border-b border-white/10 pb-1.5">
+                  <div className="text-[11px] text-lime-300 border-b border-white/10 pb-1.5">
                     ✏️ Unified Diff · {out.path} (+{out.added} / -{out.removed} lines · {out.bytes} bytes)
                   </div>
                   <pre className="text-[11px] leading-5 whitespace-pre overflow-x-auto">
                     {(out.diff || '').split('\n').map((line: string, i: number) => (
-                      <div key={i} className={line.startsWith('+') ? 'bg-emerald-500/18 text-emerald-700 dark:text-emerald-400 px-1.5' : line.startsWith('-') ? 'bg-red-500/18 text-red-300 px-1.5' : 'text-zinc-400 px-1.5'}>
+                      <div key={i} className={line.startsWith('+') ? 'bg-emerald-500/20 text-emerald-300 px-1.5' : line.startsWith('-') ? 'bg-red-500/20 text-red-300 px-1.5' : 'text-zinc-300 px-1.5'}>
                         {line}
                       </div>
                     ))}
@@ -515,11 +523,11 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
 
               {out.kind === 'terminal' && (
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between text-[11px] text-sky-700 dark:text-cyan-400 border-b border-white/10 pb-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-cyan-300 border-b border-white/10 pb-1.5">
                     <span>$ {out.command}</span>
                     <span className={out.exitCode === 0 ? 'text-emerald-400' : 'text-red-400'}>exit {out.exitCode} ({out.durationMs}ms)</span>
                   </div>
-                  <pre className="text-[11px] text-zinc-100/90 whitespace-pre-wrap">{out.stdout}</pre>
+                  <pre className="text-[11px] text-zinc-100 whitespace-pre-wrap">{out.stdout}</pre>
                   {out.stderr && <pre className="text-[11px] text-red-300 whitespace-pre-wrap">{out.stderr}</pre>}
                 </div>
               )}
@@ -528,24 +536,24 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
                 <div className="space-y-3 text-[11px]">
                   <div className="grid grid-cols-3 gap-2">
                     <div className="p-2 rounded-lg bg-[#2a2a27] border border-emerald-500/25">
-                      <div className="text-emerald-500/70 text-[10px]">FILES SCANNED</div>
-                      <div className="text-base font-bold text-emerald-700 dark:text-emerald-400">{out.summary?.filesScanned}</div>
+                      <div className="text-zinc-400 text-[10px]">FILES SCANNED</div>
+                      <div className="text-base font-bold text-emerald-300">{out.summary?.filesScanned}</div>
                     </div>
                     <div className="p-2 rounded-lg bg-[#2a2a27] border border-emerald-500/25">
-                      <div className="text-emerald-500/70 text-[10px]">BOUNDARIES</div>
-                      <div className="text-base font-bold text-emerald-700 dark:text-emerald-400">{out.summary?.boundariesDetected}</div>
+                      <div className="text-zinc-400 text-[10px]">BOUNDARIES</div>
+                      <div className="text-base font-bold text-emerald-300">{out.summary?.boundariesDetected}</div>
                     </div>
                     <div className="p-2 rounded-lg bg-[#2a2a27] border border-emerald-500/25">
-                      <div className="text-emerald-500/70 text-[10px]">ENDPOINTS</div>
-                      <div className="text-base font-bold text-emerald-700 dark:text-emerald-400">{out.summary?.endpointsDiscovered}</div>
+                      <div className="text-zinc-400 text-[10px]">ENDPOINTS</div>
+                      <div className="text-base font-bold text-emerald-300">{out.summary?.endpointsDiscovered}</div>
                     </div>
                   </div>
                   <div className="space-y-1">
                     {(out.boundaries || []).map((b: any, i: number) => (
                       <div key={i} className="p-1.5 rounded bg-[#252522] border border-white/10">
-                        <span className="text-emerald-700 dark:text-emerald-400">{b.file}:{b.line}</span>{' '}
-                        <span className="px-1 rounded bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-[10px]">{b.kind}</span>
-                        <div className="text-zinc-100/70 truncate mt-0.5">{b.snippet}</div>
+                        <span className="text-emerald-300">{b.file}:{b.line}</span>{' '}
+                        <span className="px-1 rounded bg-emerald-500/25 text-emerald-200 text-[10px]">{b.kind}</span>
+                        <div className="text-zinc-300 truncate mt-0.5">{b.snippet}</div>
                       </div>
                     ))}
                   </div>
@@ -554,11 +562,11 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
 
               {out.kind === 'directory' && (
                 <div className="space-y-1.5 text-[11px]">
-                  <div className="text-teal-700 dark:text-teal-400 mb-2">📁 Directory Listing: {out.path}</div>
+                  <div className="text-teal-300 mb-2">📁 Directory Listing: {out.path}</div>
                   {(out.entries || []).map((e: any, i: number) => (
                     <div key={i} className="flex items-center justify-between py-1 px-2 rounded bg-[#252522]">
-                      <span className="text-emerald-800 dark:text-emerald-300">{e.type === 'directory' ? '📁' : '📄'} {e.name}</span>
-                      <span className="text-emerald-500/60">{e.size ? `${e.size} B` : 'dir'}</span>
+                      <span className="text-emerald-300">{e.type === 'directory' ? '📁' : '📄'} {e.name}</span>
+                      <span className="text-zinc-400">{e.size ? `${e.size} B` : 'dir'}</span>
                     </div>
                   ))}
                 </div>
@@ -566,18 +574,18 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
 
               {out.kind === 'search' && (
                 <div className="space-y-1.5 text-[11px]">
-                  <div className="text-teal-700 dark:text-teal-400 mb-2">🔍 Grep "{out.query}" ({out.count} matches)</div>
+                  <div className="text-teal-300 mb-2">🔍 Grep "{out.query}" ({out.count} matches)</div>
                   {(out.matches || []).map((m: any, i: number) => (
                     <div key={i} className="p-1.5 rounded bg-[#252522] border border-white/10">
-                      <div className="text-emerald-700 dark:text-emerald-400">{m.relativePath}:{m.line}</div>
-                      <div className="text-zinc-100/75 truncate">{m.preview}</div>
+                      <div className="text-emerald-300">{m.relativePath}:{m.line}</div>
+                      <div className="text-zinc-300 truncate">{m.preview}</div>
                     </div>
                   ))}
                 </div>
               )}
 
               {!['file', 'diff', 'terminal', 'rea', 'directory', 'search'].includes(out.kind) && (
-                <pre className="text-[11px] text-emerald-800 dark:text-emerald-300/90 whitespace-pre-wrap">{JSON.stringify(out, null, 2)}</pre>
+                <pre className="text-[11px] text-emerald-300 whitespace-pre-wrap">{JSON.stringify(out, null, 2)}</pre>
               )}
             </div>
           )}
@@ -735,7 +743,7 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
                     )
                   }
                   className={`cursor-pointer px-2 py-0.5 rounded-full text-[10.5px] border inline-flex items-center gap-1 transition ${
-                    on ? 'bg-purple-500/20 border-purple-400/50 text-purple-200' : 'v-surface v-border v-text-sub'
+                    on ? 'bg-purple-500/20 border-purple-500/50 text-purple-700 dark:text-purple-300' : 'v-surface v-border v-text-sub'
                   }`}
                 >
                   <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: ca.color }} />
@@ -955,9 +963,9 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
                         className="cursor-move"
                         onMouseDown={(e) => {
                           e.stopPropagation();
-                          dragState.current = { kind: 'node', key: orchestratorNode.agent_key, startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y };
+                          dragState.current = { kind: 'node', key: orchestratorNode.agent_key, startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y, moved: false };
                         }}
-                        onClick={() => setFilterAgent(focused ? 'all' : orchestratorNode.agent_key)}
+                        onClick={() => { if (!suppressClickRef.current) setFilterAgent(focused ? 'all' : orchestratorNode.agent_key); }}
                       >
                         <rect width="220" height="52" rx="12" fill="var(--bg-surface)" stroke={focused ? '#6ee7b7' : '#10b981'} strokeWidth={focused ? 2.6 : 1.7} />
                         <circle cx="16" cy="18" r="4.5" fill="#34d399" />
@@ -981,9 +989,9 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
                         className="cursor-move"
                         onMouseDown={(e) => {
                           e.stopPropagation();
-                          dragState.current = { kind: 'node', key: sub.agent_key, startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y };
+                          dragState.current = { kind: 'node', key: sub.agent_key, startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y, moved: false };
                         }}
-                        onClick={() => setFilterAgent(isFocused ? 'all' : sub.agent_key)}
+                        onClick={() => { if (!suppressClickRef.current) setFilterAgent(isFocused ? 'all' : sub.agent_key); }}
                       >
                         {isRunning && (
                           <rect x="-4" y="-4" width="154" height="76" rx="14" fill="none" stroke={sub.color} strokeWidth="1.6" opacity="0.6" />
@@ -1088,7 +1096,7 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
                   {/* Live Target & Opened Bar */}
                   <div className="px-3 py-1.5 bg-[#1e1e1c] border-b border-white/10 text-[10.5px] font-mono space-y-0.5 shrink-0">
                     <div className="text-emerald-400 truncate">📍 {latest?.target_location || node.current_target || 'Idle'}</div>
-                    <div className="text-teal-700 dark:text-teal-400/80 truncate">📂 {latest?.opened_resource || node.current_action || 'Waiting'}</div>
+                    <div className="text-teal-300 truncate">📂 {latest?.opened_resource || node.current_action || 'Waiting'}</div>
                   </div>
 
                   {/* Mini Step Log inside Subagent Pane */}
@@ -1105,14 +1113,14 @@ export const MultiAgentInspector: React.FC<MultiAgentInspectorProps> = ({
                           className="w-full text-left p-2 rounded-lg bg-[#282825] hover:bg-emerald-500/15 border border-white/10 transition space-y-1"
                         >
                           <div className="flex items-center justify-between text-[10px] font-mono">
-                            <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${meta.cls}`}>
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border bg-emerald-500/20 text-emerald-300 border-emerald-500/35">
                               {meta.icon} #{s.step_index} {meta.label}
                             </span>
-                            <span className="text-emerald-500/70">{s.duration_ms}ms</span>
+                            <span className="text-zinc-400">{s.duration_ms}ms</span>
                           </div>
                           <div className="text-[11px] text-zinc-100 truncate">{s.title}</div>
                           {s.output_data?.kind === 'browser' && (
-                            <div className="text-[10px] text-sky-700 dark:text-sky-400 font-mono truncate">
+                            <div className="text-[10px] text-sky-300 font-mono truncate">
                               🌐 HTTP {s.output_data.status} · {s.output_data.links?.length || 0} links · Click for visual preview
                             </div>
                           )}

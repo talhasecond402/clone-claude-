@@ -185,17 +185,25 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
             <input
               value={memText}
               onChange={(e) => setMemText(e.target.value)}
+              onKeyDown={async (e) => {
+                if (e.key === 'Enter' && memText.trim()) {
+                  await api.createMemory({ category: memCat, content: memText.trim() });
+                  setMemText('');
+                  await onRefresh();
+                }
+              }}
               placeholder="Add a persistent memory (e.g., Always format API endpoints in TypeScript)..."
               className="flex-1 min-w-[240px] px-3 py-2 rounded-xl v-canvas border v-border text-xs v-text outline-none focus:border-emerald-500"
             />
             <button
+              disabled={!memText.trim()}
               onClick={async () => {
                 if (!memText.trim()) return;
                 await api.createMemory({ category: memCat, content: memText.trim() });
                 setMemText('');
                 await onRefresh();
               }}
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5"
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-45"
             >
               <Plus className="w-3.5 h-3.5" /> Save Memory
             </button>
@@ -362,8 +370,8 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-56 overflow-y-auto">
                 {(reaReport.boundaries || []).slice(0, 12).map((b: any, i: number) => (
                   <div key={i} className="p-2 rounded-lg bg-[#252522] border border-white/10">
-                    <div className="text-emerald-700 dark:text-emerald-400 truncate">{b.file}:{b.line} <span className="text-[10px] text-teal-700 dark:text-teal-400">[{b.kind}]</span></div>
-                    <div className="text-[10px] text-zinc-100/70 truncate mt-0.5">{b.snippet}</div>
+                    <div className="text-emerald-300 truncate">{b.file}:{b.line} <span className="text-[10px] text-teal-300">[{b.kind}]</span></div>
+                    <div className="text-[10px] text-zinc-200/80 truncate mt-0.5">{b.snippet}</div>
                   </div>
                 ))}
               </div>
@@ -390,17 +398,31 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                     </div>
                     <p className="text-[11px] v-text-sub mt-0.5">{s.description}</p>
                   </div>
-                  <button
-                    onClick={async () => {
-                      await api.updateMcpServer(s.id, { enabled: !s.enabled });
-                      await onRefresh();
-                    }}
-                    className={`px-2 py-1 rounded-lg text-[10px] font-semibold border ${
-                      s.enabled ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-400' : 'v-canvas v-border v-text-muted'
-                    }`}
-                  >
-                    {s.enabled ? 'Enabled' : 'Disabled'}
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      onClick={async () => {
+                        await api.updateMcpServer(s.id, { enabled: !s.enabled });
+                        await onRefresh();
+                      }}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-semibold border ${
+                        s.enabled ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-400' : 'v-canvas v-border v-text-muted'
+                      }`}
+                    >
+                      {s.enabled ? 'Enabled' : 'Disabled'}
+                    </button>
+                    {!s.builtin && (
+                      <button
+                        onClick={async () => {
+                          await api.deleteMcpServer(s.id);
+                          await onRefresh();
+                        }}
+                        title="Delete custom MCP server"
+                        className="p-1.5 rounded-lg v-text-muted hover:bg-red-500/15 hover:text-red-500"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="text-[10px] font-mono v-text-muted truncate">
                   {s.url || `${s.command} ${(s.args || []).join(' ')}`}

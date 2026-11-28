@@ -74,6 +74,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [promptTitle, setPromptTitle] = useState('');
   const [promptBody, setPromptBody] = useState('');
 
+  // Instant visual confirmation / error banner inside SettingsModal
+  const [banner, setBanner] = useState<{ text: string; tone: 'success' | 'error' } | null>(null);
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const flashBanner = (text: string, tone: 'success' | 'error' = 'success') => {
+    setBanner({ text, tone });
+    setTimeout(() => setBanner((cur) => (cur?.text === text ? null : cur)), 3200);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   useEffect(() => {
     if (open) {
       setTab(initialTab || 'general');
@@ -105,15 +121,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   ];
 
   const handleSaveProfile = async () => {
-    await api.saveSetting('profile', { displayName: displayName.trim() || 'User', role: role.trim() || 'Builder', plan: 'Max' });
-    await onRefresh();
+    setSavingProfile(true);
+    try {
+      await api.saveSetting('profile', { displayName: displayName.trim() || 'User', role: role.trim() || 'Builder', plan: 'Max' });
+      await onRefresh();
+      flashBanner('Profile saved ✓');
+    } catch (e: any) {
+      flashBanner(e.message || 'Could not save profile', 'error');
+    } finally {
+      setSavingProfile(false);
+    }
   };
 
   const toggleCap = async (key: string) => {
-    const next = { ...caps, [key]: !caps[key] };
+    const next = { ...caps, [key]: !(caps[key] !== false) };
     setCaps(next);
-    await api.saveSetting('capabilities', next);
-    await onRefresh();
+    try {
+      await api.saveSetting('capabilities', next);
+      await onRefresh();
+      flashBanner('Capability updated ✓');
+    } catch (e: any) {
+      flashBanner(e.message || 'Could not update capability', 'error');
+    }
+  };
+
+  const handleAddCustomProvider = async () => {
+    try {
+      const created = await api.createProvider({
+        name: 'Custom LLM Gateway',
+        kind: 'custom',
+        wire_protocol: 'openai',
+        base_url: 'http://localhost:8000/v1',
+        auth_scheme: 'bearer',
+        default_model: 'gpt-4o-mini',
+        models: ['gpt-4o-mini', 'auto'],
+      });
+      await onRefresh();
+      if (created?.id) setSelectedProvId(created.id);
+      flashBanner('Custom provider created — configure Base URL & API key ✓');
+    } catch (e: any) {
+      flashBanner(e.message || 'Could not add custom provider', 'error');
+    }
   };
 
   const handleSaveProvider = async (activate = false) => {
@@ -131,6 +179,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       });
       if (activate) await api.activateProvider(draftProv.id);
       await onRefresh();
+      flashBanner(activate ? `Saved & activated ${draftProv.name} ✓` : `Saved ${draftProv.name} ✓`);
+    } catch (e: any) {
+      flashBanner(e.message || 'Failed to save provider', 'error');
     } finally {
       setSavingProv(false);
     }
@@ -175,9 +226,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <h2 className="font-serif text-xl font-medium v-text">Settings</h2>
             <p className="text-xs v-text-muted">Manage appearance, Claude Max capabilities, writing styles, prompt library & FreeLLMAPI providers</p>
           </div>
-          <button onClick={onClose} className="p-2 rounded-lg v-text-muted hover:v-text hover:bg-black/5 dark:hover:bg-white/5">
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-3">
+            {banner && (
+              <span
+                className={`px-3 py-1 rounded-full text-xs font-medium border ${
+                  banner.tone === 'success'
+                    ? 'v-accent-soft text-emerald-700 dark:text-emerald-300'
+                    : 'bg-red-500/10 border-red-500/30 text-red-700 dark:text-red-300'
+                }`}
+              >
+                {banner.text}
+              </span>
+            )}
+            <button onClick={onClose} className="p-2 rounded-lg v-text-muted hover:v-text hover:bg-black/5 dark:hover:bg-white/5">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
@@ -227,9 +291,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                   <button
                     onClick={handleSaveProfile}
-                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                    disabled={savingProfile}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
                   >
-                    <Save className="w-3.5 h-3.5" /> Save Profile
+                    <Save className="w-3.5 h-3.5" /> {savingProfile ? 'Saving...' : 'Save Profile'}
                   </button>
                 </div>
 
@@ -326,13 +391,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="w-full px-3 py-2 rounded-xl v-surface border v-border text-xs v-text outline-none focus:border-emerald-500 resize-none"
                   />
                   <button
+                    disabled={!styleName.trim() || !styleInst.trim()}
                     onClick={async () => {
                       if (!styleName.trim() || !styleInst.trim()) return;
-                      await api.createStyle({ name: styleName, description: styleDesc, instructions: styleInst });
-                      setStyleName(''); setStyleDesc(''); setStyleInst('');
-                      await onRefresh();
+                      try {
+                        await api.createStyle({ name: styleName, description: styleDesc, instructions: styleInst });
+                        setStyleName(''); setStyleDesc(''); setStyleInst('');
+                        await onRefresh();
+                        flashBanner('Custom writing style saved ✓');
+                      } catch (e: any) {
+                        flashBanner(e.message || 'Failed to save style', 'error');
+                      }
                     }}
-                    className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1"
+                    className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1 disabled:opacity-45"
                   >
                     <Plus className="w-3.5 h-3.5" /> Save Style
                   </button>
@@ -389,13 +460,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="w-full px-3 py-2 rounded-xl v-surface border v-border text-xs v-text outline-none focus:border-emerald-500 resize-none"
                   />
                   <button
+                    disabled={!slashCmd.trim() || !promptBody.trim()}
                     onClick={async () => {
                       if (!slashCmd.trim() || !promptBody.trim()) return;
-                      await api.createPrompt({ slash_command: slashCmd, title: promptTitle || slashCmd, prompt: promptBody });
-                      setSlashCmd(''); setPromptTitle(''); setPromptBody('');
-                      await onRefresh();
+                      try {
+                        await api.createPrompt({ slash_command: slashCmd, title: promptTitle || slashCmd, prompt: promptBody });
+                        setSlashCmd(''); setPromptTitle(''); setPromptBody('');
+                        await onRefresh();
+                        flashBanner('Slash command saved ✓');
+                      } catch (e: any) {
+                        flashBanner(e.message || 'Failed to save prompt', 'error');
+                      }
                     }}
-                    className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1"
+                    className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1 disabled:opacity-45"
                   >
                     <Plus className="w-3.5 h-3.5" /> Save Slash Command
                   </button>
@@ -428,14 +505,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {tab === 'providers' && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                 <div className="lg:col-span-5 space-y-2">
-                  <button
-                    onClick={handleDetectLocal}
-                    disabled={detecting}
-                    className="w-full py-2 px-3 rounded-xl v-accent-soft border text-emerald-700 dark:text-emerald-300 text-xs font-medium flex items-center justify-center gap-2"
-                  >
-                    {detecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Radar className="w-3.5 h-3.5" />}
-                    Auto-Detect Local FreeLLMAPI / Ollama
-                  </button>
+                  <div className="flex gap-1.5">
+                    <button
+                      onClick={handleDetectLocal}
+                      disabled={detecting}
+                      className="flex-1 py-2 px-2.5 rounded-xl v-accent-soft border text-emerald-700 dark:text-emerald-300 text-xs font-medium flex items-center justify-center gap-1.5"
+                    >
+                      {detecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Radar className="w-3.5 h-3.5" />}
+                      Auto-Detect Local
+                    </button>
+                    <button
+                      onClick={handleAddCustomProvider}
+                      className="py-2 px-2.5 rounded-xl v-rail border v-border hover:v-border-strong text-xs font-medium v-text flex items-center gap-1"
+                      title="Add Custom OpenAI / Anthropic Provider"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-emerald-600" /> Custom
+                    </button>
+                  </div>
 
                   {detectedGateways.length > 0 && (
                     <div className="p-2.5 rounded-xl v-rail border v-border space-y-1 text-[11px]">

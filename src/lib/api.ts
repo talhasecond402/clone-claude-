@@ -65,6 +65,8 @@ export const api = {
 
   // Artifacts
   getArtifacts: () => req('/api/artifacts'),
+  createArtifact: (data: { conversation_id?: string | null; title: string; artifact_type: string; language: string; content: string }) =>
+    req('/api/artifacts', { method: 'POST', body: JSON.stringify(data) }),
   updateArtifact: (id: string, data: { title?: string; content: string }) =>
     req(`/api/artifacts/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   saveArtifactToWorkspace: (id: string, workspacePath: string, fileName?: string) =>
