@@ -23,7 +23,8 @@
     "react-dom": "^19.0.0",
     "react-markdown": "^9.0.3",
     "remark-gfm": "^4.0.1",
-    "uuid": "^11.1.0"
+    "uuid": "^11.1.0",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/react": "^19.0.10",
