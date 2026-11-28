@@ -2,139 +2,146 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Authentic Claude Desktop Palette — Warm White & Alabaster Surfaces,
+ * with Emerald Green (#10B981 / #059669) replacing Claude's Terracotta Orange (#D97757).
+ */
 :root {
-  --bg-rail: #eef5f1;
-  --bg-canvas: #f7faf8;
+  --bg-canvas: #faf9f5;
+  --bg-rail: #f4f3ee;
   --bg-surface: #ffffff;
-  --bg-elevated: #e7f2ec;
-  --border-subtle: #d2e4da;
-  --border-strong: #b4d4c3;
-  --text-primary: #0d2219;
-  --text-secondary: #3f6051;
-  --text-muted: #688778;
-  --accent: #059669;
-  --accent-bright: #10b981;
-  --accent-soft: rgba(16, 185, 129, 0.12);
+  --bg-elevated: #efeee8;
+  --bg-user-bubble: #f0efe9;
+  --border-subtle: #e5e4de;
+  --border-strong: #d4d2c9;
+  --text-primary: #1a1918;
+  --text-secondary: #575652;
+  --text-muted: #8a8882;
+  --accent: #10b981;
+  --accent-hover: #059669;
+  --accent-soft: #ecfdf5;
+  --accent-border: #a7f3d0;
+  --code-bg: #1e1e1c;
 }
 
 .dark {
-  --bg-rail: #09110e;
-  --bg-canvas: #0d1612;
-  --bg-surface: #12201a;
-  --bg-elevated: #172a22;
-  --border-subtle: #1e352b;
-  --border-strong: #2b4c3e;
-  --text-primary: #eaf5ef;
-  --text-secondary: #98b7a8;
-  --text-muted: #638274;
+  --bg-canvas: #262624;
+  --bg-rail: #1e1e1c;
+  --bg-surface: #2f2f2c;
+  --bg-elevated: #3a3a36;
+  --bg-user-bubble: #1b1b19;
+  --border-subtle: #3d3d39;
+  --border-strong: #52524c;
+  --text-primary: #ecebe6;
+  --text-secondary: #b5b3ab;
+  --text-muted: #85837c;
   --accent: #10b981;
-  --accent-bright: #34d399;
+  --accent-hover: #34d399;
   --accent-soft: rgba(16, 185, 129, 0.14);
+  --accent-border: rgba(16, 185, 129, 0.35);
+  --code-bg: #161614;
 }
 
 html, body, #root {
   height: 100%;
   margin: 0;
+  padding: 0;
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family: 'Inter', system-ui, -apple-system, sans-serif;
 }
 
-.v-rail { background-color: var(--bg-rail); border-color: var(--border-subtle); }
 .v-canvas { background-color: var(--bg-canvas); }
-.v-surface { background-color: var(--bg-surface); border-color: var(--border-subtle); }
-.v-elevated { background-color: var(--bg-elevated); border-color: var(--border-subtle); }
+.v-rail { background-color: var(--bg-rail); }
+.v-surface { background-color: var(--bg-surface); }
+.v-elevated { background-color: var(--bg-elevated); }
+.v-user-bubble { background-color: var(--bg-user-bubble); }
 .v-border { border-color: var(--border-subtle); }
+.v-border-strong { border-color: var(--border-strong); }
 .v-text { color: var(--text-primary); }
 .v-text-sub { color: var(--text-secondary); }
 .v-text-muted { color: var(--text-muted); }
 
-/* Subtle custom scrollbars */
+.v-accent-bg { background-color: var(--accent); }
+.v-accent-bg:hover { background-color: var(--accent-hover); }
+.v-accent-text { color: var(--accent); }
+.v-accent-soft { background-color: var(--accent-soft); border-color: var(--accent-border); }
+
+/* Subtle Claude scrollbars */
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: rgba(16, 185, 129, 0.22); border-radius: 999px; }
-::-webkit-scrollbar-thumb:hover { background: rgba(16, 185, 129, 0.45); }
+::-webkit-scrollbar-thumb { background: rgba(130, 128, 120, 0.25); border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(130, 128, 120, 0.45); }
 
-/* Animated SVG flow edges for Multi-Agent Topology */
-@keyframes dashFlow {
-  to { stroke-dashoffset: -24; }
-}
-.agent-edge-active {
-  stroke-dasharray: 6 6;
-  animation: dashFlow 0.9s linear infinite;
-}
-
-@keyframes pulseRing {
-  0% { transform: scale(1); opacity: 0.65; }
-  70% { transform: scale(1.18); opacity: 0; }
-  100% { transform: scale(1.18); opacity: 0; }
-}
-.agent-pulse-ring {
-  animation: pulseRing 1.8s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
-}
-
-/* Rich Claude-style markdown typography */
+/* Claude Editorial Typography inside Assistant Messages */
 .verdant-prose {
-  font-size: 0.95rem;
+  font-size: 0.96rem;
   line-height: 1.72;
   color: var(--text-primary);
 }
 .verdant-prose h1, .verdant-prose h2, .verdant-prose h3, .verdant-prose h4 {
   font-family: 'Newsreader', Georgia, serif;
-  font-weight: 600;
-  margin-top: 1.15em;
-  margin-bottom: 0.45em;
-  letter-spacing: -0.015em;
+  font-weight: 500;
+  margin-top: 1.3em;
+  margin-bottom: 0.5em;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
 }
-.verdant-prose h3 { font-size: 1.2rem; color: var(--accent-bright); }
-.verdant-prose p { margin-bottom: 0.75em; }
-.verdant-prose ul, .verdant-prose ol { margin: 0.5em 0 0.85em 1.25em; }
-.verdant-prose ul { list-style: disc; }
-.verdant-prose ol { list-style: decimal; }
-.verdant-prose li { margin-bottom: 0.25em; }
-.verdant-prose code {
-  font-family: 'JetBrains Mono', monospace;
+.verdant-prose h1 { font-size: 1.55rem; }
+.verdant-prose h2 { font-size: 1.3rem; }
+.verdant-prose h3 { font-size: 1.12rem; }
+.verdant-prose p { margin-bottom: 0.9em; }
+.verdant-prose ul, .verdant-prose ol { margin: 0.6em 0 0.9em 1.4em; }
+.verdant-prose ul { list-style-type: disc; }
+.verdant-prose ol { list-style-type: decimal; }
+.verdant-prose li { margin-bottom: 0.35em; }
+.verdant-prose a { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 2px; }
+.verdant-prose code:not(pre code) {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  padding: 0.12rem 0.38rem;
+  border-radius: 0.375rem;
   font-size: 0.84em;
-  background: var(--accent-soft);
-  color: var(--accent-bright);
-  padding: 0.14em 0.38em;
-  border-radius: 6px;
+  font-family: 'JetBrains Mono', monospace;
 }
 .verdant-prose pre {
-  background: #07100c;
-  border: 1px solid #1d352a;
-  border-radius: 12px;
-  padding: 14px 16px;
+  background: var(--code-bg);
+  color: #f4f4f0;
+  border-radius: 0.75rem;
+  padding: 0.95rem 1.05rem;
   overflow-x: auto;
   margin: 0.85em 0;
-}
-.verdant-prose pre code {
-  background: transparent;
-  color: #d1fae5;
-  padding: 0;
-  font-size: 0.82rem;
+  font-size: 0.83rem;
+  font-family: 'JetBrains Mono', monospace;
 }
 .verdant-prose blockquote {
   border-left: 3px solid var(--accent);
-  background: var(--accent-soft);
-  padding: 0.65em 1em;
-  border-radius: 0 10px 10px 0;
-  margin: 0.8em 0;
+  padding: 0.4rem 0.9rem;
+  margin: 0.9em 0;
+  background: var(--bg-rail);
+  border-radius: 0 0.5rem 0.5rem 0;
   color: var(--text-secondary);
 }
 .verdant-prose table {
   width: 100%;
   border-collapse: collapse;
-  margin: 0.85em 0;
-  font-size: 0.86rem;
+  margin: 0.95em 0;
+  font-size: 0.87rem;
 }
 .verdant-prose th, .verdant-prose td {
   border: 1px solid var(--border-subtle);
-  padding: 7px 11px;
+  padding: 0.5rem 0.7rem;
   text-align: left;
 }
 .verdant-prose th {
-  background: var(--bg-elevated);
+  background: var(--bg-rail);
   font-weight: 600;
-  color: var(--accent-bright);
+}
+
+@keyframes dashFlow {
+  to { stroke-dashoffset: -24; }
+}
+.agent-edge-active {
+  stroke-dasharray: 6 6;
+  animation: dashFlow 0.85s linear infinite;
 }

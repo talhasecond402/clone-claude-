@@ -135,7 +135,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                   </button>
                 </div>
                 {p.system_prompt && (
-                  <p className="text-[11px] v-text-muted bg-emerald-950/20 p-2.5 rounded-xl border v-border line-clamp-3">
+                  <p className="text-[11px] v-text-muted v-rail p-2.5 rounded-xl border v-border line-clamp-3">
                     {p.system_prompt}
                   </p>
                 )}
@@ -143,7 +143,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                   <span className="font-mono text-emerald-400">{p.workspace_path}</span>
                   <button
                     onClick={() => onSelectWorkspace(p.workspace_path)}
-                    className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 font-medium"
+                    className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25 font-medium"
                   >
                     Mount in Code/Cowork →
                   </button>
@@ -277,7 +277,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                     <ExternalLink className="w-3.5 h-3.5 v-text-muted" />
                   </div>
                   <div className="text-sm font-semibold v-text truncate">{a.title}</div>
-                  <pre className="text-[10px] font-mono v-text-muted bg-emerald-950/20 p-2 rounded-lg overflow-hidden max-h-20">
+                  <pre className="text-[10px] font-mono v-text-muted v-rail p-2 rounded-lg overflow-hidden max-h-20">
                     {a.content.slice(0, 180)}
                   </pre>
                 </button>
@@ -305,7 +305,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
               </p>
             </div>
           </div>
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-xs font-mono">
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-700 dark:text-emerald-400 text-xs font-mono">
             <CheckCircle2 className="w-3.5 h-3.5" /> REA Installed · {reaDoctorInfo?.toolFamilies?.length || 19} Tool Families
           </span>
         </div>
@@ -321,7 +321,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
               <select
                 value={reaTarget}
                 onChange={(e) => setReaTarget(e.target.value)}
-                className="px-3 py-1.5 rounded-xl v-canvas border v-border text-xs font-mono text-emerald-300 outline-none"
+                className="px-3 py-1.5 rounded-xl v-canvas border v-border text-xs font-mono text-emerald-700 dark:text-emerald-400 outline-none"
               >
                 <option value="/home/user/rea">/home/user/rea</option>
                 <option value="/home/user/verdant-desktop">/home/user/verdant-desktop</option>
@@ -347,23 +347,23 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
           {/* 19 REA Tool Families */}
           <div className="flex flex-wrap gap-1.5">
             {(reaDoctorInfo?.toolFamilies || []).map((f: string) => (
-              <span key={f} className="px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-[10px] font-mono">
+              <span key={f} className="px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400 text-[10px] font-mono">
                 {f}
               </span>
             ))}
           </div>
 
           {reaReport && (
-            <div className="p-4 rounded-xl bg-[#07100c] border border-emerald-500/25 space-y-3 text-xs font-mono">
+            <div className="p-4 rounded-xl bg-[#1e1e1c] border border-emerald-500/25 space-y-3 text-xs font-mono">
               <div className="flex items-center justify-between text-emerald-400">
                 <span>Target: {reaReport.target}</span>
                 <span>{reaReport.durationMs}ms · {reaReport.summary.filesScanned} files · {reaReport.summary.boundariesDetected} boundaries</span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-56 overflow-y-auto">
                 {(reaReport.boundaries || []).slice(0, 12).map((b: any, i: number) => (
-                  <div key={i} className="p-2 rounded-lg bg-emerald-950/40 border border-emerald-900/50">
-                    <div className="text-emerald-300 truncate">{b.file}:{b.line} <span className="text-[10px] text-teal-300">[{b.kind}]</span></div>
-                    <div className="text-[10px] text-emerald-100/70 truncate mt-0.5">{b.snippet}</div>
+                  <div key={i} className="p-2 rounded-lg bg-[#252522] border border-white/10">
+                    <div className="text-emerald-700 dark:text-emerald-400 truncate">{b.file}:{b.line} <span className="text-[10px] text-teal-700 dark:text-teal-400">[{b.kind}]</span></div>
+                    <div className="text-[10px] text-zinc-100/70 truncate mt-0.5">{b.snippet}</div>
                   </div>
                 ))}
               </div>
@@ -396,7 +396,7 @@ export const ManagementPanel: React.FC<ManagementPanelProps> = ({
                       await onRefresh();
                     }}
                     className={`px-2 py-1 rounded-lg text-[10px] font-semibold border ${
-                      s.enabled ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'v-canvas v-border v-text-muted'
+                      s.enabled ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-400' : 'v-canvas v-border v-text-muted'
                     }`}
                   >
                     {s.enabled ? 'Enabled' : 'Disabled'}

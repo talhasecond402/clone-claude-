@@ -135,7 +135,7 @@ export const CustomAgentModal: React.FC<Props> = ({ open, onClose, onCreated }) 
                     onClick={() => toggleTool(t.id)}
                     className={`px-2.5 py-1 rounded-lg text-[11px] border transition ${
                       on
-                        ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300 font-medium'
+                        ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-700 dark:text-emerald-400 font-medium'
                         : 'v-surface v-border v-text-muted'
                     }`}
                   >

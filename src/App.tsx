@@ -10,23 +10,28 @@ import {
   Memory,
   Message,
   Project,
+  PromptTemplate,
   ProviderConfig,
+  WritingStyle,
 } from './types';
 import { api } from './lib/api';
-import { Sidebar } from './components/Sidebar';
+import { Sidebar, ClaudeEmeraldLogo } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { ArtifactDrawer } from './components/ArtifactDrawer';
 import { CoworkView } from './components/CoworkView';
 import { CodeView } from './components/CodeView';
 import { MultiAgentInspector } from './components/MultiAgentInspector';
 import { ManagementPanel } from './components/ManagementPanel';
-import { ProviderSettingsModal } from './components/ProviderSettingsModal';
+import { SettingsModal } from './components/SettingsModal';
+import { CommandPalette } from './components/CommandPalette';
 
 export default function App() {
   const [mode, setMode] = useState<AppMode>('chat');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [theme, setThemeState] = useState<'dark' | 'light'>('light');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<string>('general');
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -38,13 +43,17 @@ export default function App() {
   const [coworkTasks, setCoworkTasks] = useState<CoworkTask[]>([]);
   const [agentRuns, setAgentRuns] = useState<AgentRun[]>([]);
   const [customSubagents, setCustomSubagents] = useState<CustomSubagent[]>([]);
+  const [styles, setStyles] = useState<WritingStyle[]>([]);
+  const [prompts, setPrompts] = useState<PromptTemplate[]>([]);
+  const [profile, setProfile] = useState({ displayName: 'User', role: 'Builder', plan: 'Max' });
+  const [capabilities, setCapabilities] = useState<Record<string, boolean>>({});
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
   const [activeArtifact, setActiveArtifact] = useState<Artifact | null>(null);
   const [reaDoctorInfo, setReaDoctorInfo] = useState<any>(null);
   const [workspacePath, setWorkspacePath] = useState('/home/user/workspace');
   const [codeTargetFile, setCodeTargetFile] = useState<string | null>(null);
-  const [supabaseConnected, setSupabaseConnected] = useState(true);
+  const [externalDraft, setExternalDraft] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const loadBootstrap = useCallback(async () => {
@@ -59,13 +68,15 @@ export default function App() {
       setAgentRuns(data.agentRuns || []);
       setArtifacts(data.artifacts || []);
       setCustomSubagents(data.customSubagents || []);
+      setStyles(data.styles || []);
+      setPrompts(data.prompts || []);
       setReaDoctorInfo(data.rea || null);
-      if (data.settings?.theme?.mode) setTheme(data.settings.theme.mode);
+      if (data.settings?.theme?.mode) setThemeState(data.settings.theme.mode);
       if (data.settings?.workspace?.path) setWorkspacePath(data.settings.workspace.path);
-      setSupabaseConnected(true);
+      if (data.settings?.profile) setProfile(data.settings.profile);
+      if (data.settings?.capabilities) setCapabilities(data.settings.capabilities);
     } catch (e) {
       console.error('Bootstrap error:', e);
-      setSupabaseConnected(false);
     } finally {
       setLoading(false);
     }
@@ -74,10 +85,37 @@ export default function App() {
   useEffect(() => { loadBootstrap(); }, [loadBootstrap]);
   useEffect(() => { document.documentElement.classList.toggle('dark', theme === 'dark'); }, [theme]);
 
-  const toggleTheme = async () => {
-    const next = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
+  // Authentic Claude Desktop Global Keyboard Shortcuts (⌘K, ⌘N, ⌘/)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const meta = e.metaKey || e.ctrlKey;
+      if (!meta) return;
+      if (e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if (e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        handleNewChat();
+      } else if (e.key === '/') {
+        e.preventDefault();
+        setSettingsTab('shortcuts');
+        setSettingsOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const setTheme = async (next: 'light' | 'dark') => {
+    setThemeState(next);
     api.saveSetting('theme', { mode: next, accent: 'emerald' }).catch(() => {});
+  };
+
+  const toggleTheme = () => setTheme(theme === 'dark' ? 'light' : 'dark');
+
+  const openSettings = (tab = 'general') => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
   };
 
   const handleSelectConversation = async (c: Conversation) => {
@@ -99,6 +137,29 @@ export default function App() {
     if (activeConversation?.id === id) { setActiveConversation(null); setMessages([]); }
   };
 
+  const handleRenameConversation = async (id: string, title: string) => {
+    const updated = await api.updateConversation(id, { title });
+    setConversations((prev) => prev.map((c) => (c.id === id ? updated : c)));
+    if (activeConversation?.id === id) setActiveConversation(updated);
+  };
+
+  const handleTogglePinConversation = async (id: string, pinned: boolean) => {
+    const updated = await api.updateConversation(id, { pinned });
+    setConversations((prev) => prev.map((c) => (c.id === id ? updated : c)));
+    if (activeConversation?.id === id) setActiveConversation(updated);
+  };
+
+  const handleExportConversation = async (id: string) => {
+    const data = await api.exportConversation(id, 'md');
+    const blob = new Blob([data.markdown || ''], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = data.filename || 'verdant-chat.md';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleOpenArtifactById = async (id: string) => {
     const found = artifacts.find((a) => a.id === id);
     if (found) { setActiveArtifact(found); return; }
@@ -106,6 +167,25 @@ export default function App() {
     setArtifacts(fresh);
     const hit = fresh.find((a: Artifact) => a.id === id);
     if (hit) setActiveArtifact(hit);
+  };
+
+  const handleOpenCodeAsArtifact = (code: string, lang: string) => {
+    const type: Artifact['artifact_type'] =
+      lang === 'html' ? 'html' : lang === 'svg' ? 'svg' : lang === 'mermaid' ? 'mermaid' : lang === 'jsx' || lang === 'tsx' ? 'react' : 'code';
+    const temp: Artifact = {
+      id: `inline-${Date.now()}`,
+      title: `${lang.toUpperCase()} Snippet`,
+      artifact_type: type,
+      language: lang,
+      content: code,
+      version: 1,
+    };
+    setActiveArtifact(temp);
+  };
+
+  const handleSaveToMemory = async (content: string) => {
+    await api.createMemory({ category: 'chat-insight', content, source: 'chat' });
+    await loadBootstrap();
   };
 
   const handleDispatchSwarm = async (mission: string, targetPath?: string) => {
@@ -128,13 +208,9 @@ export default function App() {
   if (loading) {
     return (
       <div className="h-screen w-screen v-canvas flex flex-col items-center justify-center gap-3">
-        <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-400 to-emerald-700 flex items-center justify-center animate-pulse shadow-lg shadow-emerald-950/50">
-          <svg viewBox="0 0 24 24" className="w-7 h-7 text-white" fill="none" stroke="currentColor" strokeWidth="2.1">
-            <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4" strokeLinecap="round" />
-          </svg>
-        </div>
-        <div className="font-serif text-lg v-text">Starting Verdant · Claude Desktop Max</div>
-        <div className="text-xs v-text-muted font-mono">Connecting Supabase, Autonomous Tools & morluto/rea MCP...</div>
+        <ClaudeEmeraldLogo className="w-10 h-10 text-emerald-600 animate-pulse" />
+        <div className="font-serif text-xl v-text">Verdant</div>
+        <div className="text-xs v-text-muted">Loading workspace, memory & tools...</div>
       </div>
     );
   }
@@ -153,10 +229,14 @@ export default function App() {
         onSelectConversation={handleSelectConversation}
         onNewChat={handleNewChat}
         onDeleteConversation={handleDeleteConversation}
+        onRenameConversation={handleRenameConversation}
+        onTogglePinConversation={handleTogglePinConversation}
+        onExportConversation={handleExportConversation}
         activeProvider={activeProvider}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => openSettings('general')}
+        onOpenSearch={() => setPaletteOpen(true)}
         runningAgentsCount={runningAgentsCount}
-        supabaseConnected={supabaseConnected}
+        displayName={profile.displayName}
       />
 
       <main className="flex-1 flex min-w-0 h-full overflow-hidden">
@@ -170,24 +250,43 @@ export default function App() {
               activeProvider={activeProvider}
               projects={projects}
               memories={memories}
+              styles={styles}
+              prompts={prompts}
               workspacePath={workspacePath}
+              displayName={profile.displayName}
+              externalDraft={externalDraft}
+              clearExternalDraft={() => setExternalDraft(null)}
               onConversationCreated={(c) => {
                 setActiveConversation(c);
                 setConversations((prev) => [c, ...prev.filter((x) => x.id !== c.id)]);
+              }}
+              onConversationUpdated={(c) => {
+                setActiveConversation(c);
+                setConversations((prev) => prev.map((x) => (x.id === c.id ? c : x)));
               }}
               onArtifactCreated={(a) => {
                 setArtifacts((prev) => [a, ...prev.filter((x) => x.id !== a.id)]);
                 setActiveArtifact(a);
               }}
               onOpenArtifactById={handleOpenArtifactById}
+              onOpenCodeAsArtifact={handleOpenCodeAsArtifact}
+              onSaveToMemory={handleSaveToMemory}
               onDispatchSwarm={(m) => handleDispatchSwarm(m)}
-              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenSettings={openSettings}
+              onExportConversation={handleExportConversation}
             />
             {activeArtifact && (
               <ArtifactDrawer
                 artifact={activeArtifact}
                 artifactsList={artifacts}
                 onSelect={setActiveArtifact}
+                onUpdated={(updated) => {
+                  setActiveArtifact(updated);
+                  setArtifacts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+                }}
+                onAskIterate={(instruction, art) => {
+                  setExternalDraft(`Update artifact "${art.title}" (${art.artifact_type}): ${instruction}`);
+                }}
                 onClose={() => setActiveArtifact(null)}
                 workspacePath={workspacePath}
               />
@@ -246,6 +345,10 @@ export default function App() {
                 artifact={activeArtifact}
                 artifactsList={artifacts}
                 onSelect={setActiveArtifact}
+                onUpdated={(updated) => {
+                  setActiveArtifact(updated);
+                  setArtifacts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+                }}
                 onClose={() => setActiveArtifact(null)}
                 workspacePath={workspacePath}
               />
@@ -254,11 +357,33 @@ export default function App() {
         )}
       </main>
 
-      <ProviderSettingsModal
+      <SettingsModal
         open={settingsOpen}
+        initialTab={settingsTab}
         onClose={() => setSettingsOpen(false)}
+        theme={theme}
+        setTheme={setTheme}
+        profile={profile}
+        capabilities={capabilities}
         providers={providers}
+        styles={styles}
+        prompts={prompts}
         onRefresh={loadBootstrap}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        conversations={conversations}
+        projects={projects}
+        artifacts={artifacts}
+        prompts={prompts}
+        onSelectConversation={handleSelectConversation}
+        onNewChat={handleNewChat}
+        onSetMode={setMode}
+        onOpenArtifact={(a) => { setActiveArtifact(a); setMode('artifacts'); }}
+        onUsePrompt={(prompt) => { setMode('chat'); setExternalDraft(prompt); }}
+        onOpenSettings={() => openSettings('general')}
       />
     </div>
   );

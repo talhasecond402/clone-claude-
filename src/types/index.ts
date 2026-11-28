@@ -14,6 +14,34 @@ export interface ProviderConfig {
   extra_headers?: Record<string, string>;
 }
 
+export interface WritingStyle {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  instructions: string;
+  is_builtin: boolean;
+  created_at?: string;
+}
+
+export interface PromptTemplate {
+  id: string;
+  slash_command: string;
+  title: string;
+  category: string;
+  prompt: string;
+  created_at?: string;
+}
+
+export interface WebSource {
+  title: string;
+  url: string;
+  domain: string;
+  snippet?: string;
+  excerpt?: string;
+  headings?: string[];
+}
+
 export interface CustomSubagent {
   id: string;
   agent_key: string;
@@ -66,17 +94,28 @@ export interface Artifact {
   updated_at?: string;
 }
 
+export interface AttachmentItem {
+  name: string;
+  size?: number;
+  content?: string;
+  mimeType?: string;
+  dataUrl?: string;
+}
+
 export interface Message {
   id: string;
   conversation_id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
   thinking?: string;
+  thinking_duration_ms?: number;
+  feedback?: 'up' | 'down' | null;
+  sources?: WebSource[];
   routed_via?: string;
   model?: string;
   tool_calls?: any[];
   artifacts?: Array<{ id: string; title: string; artifact_type: string; language: string }>;
-  attachments?: Array<{ name: string; size?: number; content?: string }>;
+  attachments?: AttachmentItem[];
   usage?: { input_tokens?: number; output_tokens?: number; estimated_cost_usd?: number };
   created_at: string;
 }
@@ -180,4 +219,16 @@ export interface TreeNode {
   size?: number;
   ext?: string;
   children?: TreeNode[];
+}
+
+export interface UsageStats {
+  conversationsCount: number;
+  messagesCount: number;
+  artifactsCount: number;
+  agentRunsCount: number;
+  agentStepsCount: number;
+  totalTokens: number;
+  chatTokens: number;
+  agentTokens: number;
+  totalCostUsd: number;
 }

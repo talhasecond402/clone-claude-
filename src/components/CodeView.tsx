@@ -289,8 +289,8 @@ export const CodeView: React.FC<CodeViewProps> = ({
           style={{ paddingLeft: `${depth * 12 + 8}px` }}
           className={`w-full text-left py-1 pr-2 flex items-center gap-1.5 text-xs rounded-md transition ${
             isOpen
-              ? 'bg-emerald-500/20 text-emerald-300 font-medium'
-              : 'v-text-sub hover:bg-emerald-500/10 hover:text-emerald-300'
+              ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 font-medium'
+              : 'v-text-sub hover:bg-emerald-500/10 hover:text-emerald-700 dark:text-emerald-400'
           }`}
         >
           {isDir ? (
@@ -469,7 +469,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
               <button
                 onClick={() => setCenterTab('editor')}
                 className={`px-2.5 py-1 rounded-lg text-xs font-mono truncate ${
-                  centerTab === 'editor' ? 'bg-emerald-500/18 text-emerald-300' : 'v-text-sub hover:v-text'
+                  centerTab === 'editor' ? 'bg-emerald-500/18 text-emerald-700 dark:text-emerald-400' : 'v-text-sub hover:v-text'
                 }`}
               >
                 {openFile ? `${openFile.name}${dirty ? ' ●' : ''}` : 'Select a file'}
@@ -477,7 +477,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
               <button
                 onClick={() => setCenterTab('diff')}
                 className={`px-2.5 py-1 rounded-lg text-xs flex items-center gap-1 ${
-                  centerTab === 'diff' ? 'bg-emerald-500/18 text-emerald-300' : 'v-text-sub hover:v-text'
+                  centerTab === 'diff' ? 'bg-emerald-500/18 text-emerald-700 dark:text-emerald-400' : 'v-text-sub hover:v-text'
                 }`}
               >
                 <Diff className="w-3.5 h-3.5" />
@@ -512,7 +512,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
           </div>
 
           {/* Code / Diff Surface */}
-          <div className="flex-1 overflow-auto bg-[#07100c]">
+          <div className="flex-1 overflow-auto bg-[#1e1e1c]">
             {centerTab === 'diff' ? (
               lastDiff ? (
                 <pre className="p-4 text-xs font-mono leading-relaxed">
@@ -521,7 +521,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
                       key={i}
                       className={
                         line.startsWith('+')
-                          ? 'bg-emerald-500/18 text-emerald-300 px-2'
+                          ? 'bg-emerald-500/18 text-emerald-700 dark:text-emerald-400 px-2'
                           : line.startsWith('-')
                           ? 'bg-red-500/18 text-red-300 px-2'
                           : 'text-zinc-400 px-2'
@@ -541,7 +541,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
                 value={openFile.content}
                 onChange={(e) => setOpenFile({ ...openFile, content: e.target.value })}
                 spellCheck={false}
-                className="w-full h-full bg-transparent p-4 text-xs font-mono text-emerald-100 leading-6 outline-none resize-none"
+                className="w-full h-full bg-transparent p-4 text-xs font-mono text-zinc-100 leading-6 outline-none resize-none"
               />
             ) : (
               <div className="h-full flex flex-col items-center justify-center gap-2 text-xs text-emerald-500/50">
@@ -552,8 +552,8 @@ export const CodeView: React.FC<CodeViewProps> = ({
           </div>
 
           {/* Integrated Real Terminal */}
-          <div className="h-52 border-t v-border bg-[#050b08] flex flex-col shrink-0">
-            <div className="px-3 py-1.5 border-b border-emerald-900/40 flex items-center justify-between text-[11px]">
+          <div className="h-52 border-t v-border bg-[#171715] flex flex-col shrink-0">
+            <div className="px-3 py-1.5 border-b border-white/10 flex items-center justify-between text-[11px]">
               <span className="font-mono text-emerald-400 flex items-center gap-1.5">
                 <TerminalSquare className="w-3.5 h-3.5" /> Integrated Shell · {workspacePath}
               </span>
@@ -562,7 +562,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
                   <button
                     key={preset}
                     onClick={() => runCommand(preset)}
-                    className="px-2 py-0.5 rounded bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 font-mono text-[10px]"
+                    className="px-2 py-0.5 rounded bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 font-mono text-[10px]"
                   >
                     {preset}
                   </button>
@@ -578,24 +578,24 @@ export const CodeView: React.FC<CodeViewProps> = ({
                 <div key={idx} className="space-y-0.5">
                   <div className="flex items-center gap-2 text-emerald-400">
                     <span>$ {l.cmd}</span>
-                    <span className={`text-[10px] px-1.5 rounded ${l.exitCode === 0 ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/20 text-red-300'}`}>
+                    <span className={`text-[10px] px-1.5 rounded ${l.exitCode === 0 ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400' : 'bg-red-500/20 text-red-300'}`}>
                       exit {l.exitCode} · {l.durationMs}ms
                     </span>
                   </div>
-                  {l.stdout && <pre className="text-emerald-100/85 whitespace-pre-wrap">{l.stdout}</pre>}
+                  {l.stdout && <pre className="text-zinc-100/85 whitespace-pre-wrap">{l.stdout}</pre>}
                   {l.stderr && <pre className="text-red-300 whitespace-pre-wrap">{l.stderr}</pre>}
                 </div>
               ))}
             </div>
 
-            <div className="px-3 py-1.5 border-t border-emerald-900/40 flex items-center gap-2">
+            <div className="px-3 py-1.5 border-t border-white/10 flex items-center gap-2">
               <span className="font-mono text-emerald-400 text-xs">$</span>
               <input
                 value={termCmd}
                 onChange={(e) => setTermCmd(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && runCommand()}
                 placeholder="Type shell command and press Enter..."
-                className="flex-1 bg-transparent text-xs font-mono text-emerald-100 outline-none placeholder:text-emerald-500/35"
+                className="flex-1 bg-transparent text-xs font-mono text-zinc-100 outline-none placeholder:text-emerald-500/35"
               />
               <button
                 onClick={() => runCommand()}
@@ -614,7 +614,7 @@ export const CodeView: React.FC<CodeViewProps> = ({
             <span className="text-xs font-semibold text-emerald-400 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5" /> Code Assistant
             </span>
-            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 flex items-center gap-1">
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
               <Shield className="w-2.5 h-2.5" /> {permissionMode}
             </span>
           </div>

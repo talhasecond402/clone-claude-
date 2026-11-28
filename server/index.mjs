@@ -23,6 +23,7 @@ import {
   webFetchUrl,
 } from './tools.mjs';
 import { visitWebPage } from './browserAgent.mjs';
+import { searchWeb, runDeepResearch } from './webSearch.mjs';
 import { reaDoctor, reaInspectApplication, reaCaptureEvidence } from './reaBridge.mjs';
 import {
   launchMultiAgentRun,
@@ -112,18 +113,22 @@ app.get('/api/bootstrap', async (_req, res) => {
       runsRes,
       artifactsRes,
       customAgentsRes,
+      stylesRes,
+      promptsRes,
       reaDoc,
     ] = await Promise.all([
       supabase.from('provider_configs').select('*').order('created_at', { ascending: true }),
       supabase.from('app_settings').select('*'),
       supabase.from('projects').select('*').order('created_at', { ascending: false }),
-      supabase.from('conversations').select('*').order('updated_at', { ascending: false }).limit(60),
+      supabase.from('conversations').select('*').order('updated_at', { ascending: false }).limit(80),
       supabase.from('memories').select('*').order('created_at', { ascending: false }),
       supabase.from('mcp_servers').select('*').order('created_at', { ascending: true }),
       supabase.from('cowork_tasks').select('*').order('created_at', { ascending: false }),
       supabase.from('agent_runs').select('*').order('started_at', { ascending: false }).limit(25),
-      supabase.from('artifacts').select('*').order('updated_at', { ascending: false }).limit(40),
+      supabase.from('artifacts').select('*').order('updated_at', { ascending: false }).limit(50),
       supabase.from('custom_subagents').select('*').order('created_at', { ascending: false }),
+      supabase.from('custom_styles').select('*').order('is_builtin', { ascending: false }).order('created_at', { ascending: true }),
+      supabase.from('prompt_templates').select('*').order('created_at', { ascending: true }),
       reaDoctor(),
     ]);
 
@@ -142,6 +147,8 @@ app.get('/api/bootstrap', async (_req, res) => {
       agentRuns: runsRes.data || [],
       artifacts: artifactsRes.data || [],
       customSubagents: customAgentsRes.data || [],
+      styles: stylesRes.data || [],
+      prompts: promptsRes.data || [],
       pendingApprovals: listPendingApprovals(),
       rea: reaDoc,
     });
@@ -356,6 +363,212 @@ app.post('/api/conversations', async (req, res) => {
   res.json(data);
 });
 
+app.get('/api/conversations/search', async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    if (!q) return res.json({ conversations: [], messages: [] });
+    const [cRes, mRes] = await Promise.all([
+      supabase.from('conversations').select('*').ilike('title', `%${q}%`).order('updated_at', { ascending: false }).limit(15),
+      supabase.from('messages').select('id,conversation_id,role,content,created_at').ilike('content', `%${q}%`).order('created_at', { ascending: false }).limit(20),
+    ]);
+    res.json({ conversations: cRes.data || [], messages: mRes.data || [] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/conversations/:id', async (req, res) => {
+  try {
+    const allowed = {};
+    if (typeof req.body.title === 'string') allowed.title = req.body.title.trim() || 'Untitled Chat';
+    if (typeof req.body.pinned === 'boolean') allowed.pinned = req.body.pinned;
+    if (req.body.project_id !== undefined) allowed.project_id = req.body.project_id || null;
+    if (typeof req.body.writing_style === 'string') allowed.writing_style = req.body.writing_style;
+    if (typeof req.body.thinking_budget === 'string') allowed.thinking_budget = req.body.thinking_budget;
+    allowed.updated_at = new Date().toISOString();
+    const { data, error } = await supabase.from('conversations').update(allowed).eq('id', req.params.id).select().single();
+    if (error) throw error;
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/conversations/:id/compact', async (req, res) => {
+  try {
+    const { data: msgs } = await supabase.from('messages').select('*').eq('conversation_id', req.params.id).order('created_at', { ascending: true });
+    const list = msgs || [];
+    if (list.length <= 2) return res.json({ ok: true, compacted: false, messages: list });
+    const summaryLines = list.map((m, i) => `${i + 1}. **${m.role.toUpperCase()}**: ${(m.content || '').replace(/\s+/g, ' ').slice(0, 200)}`);
+    const compactText = `### Compacted Conversation Context (${list.length} earlier turns)\n\n${summaryLines.join('\n')}`;
+    const keepLast = list[list.length - 1];
+    await supabase.from('messages').delete().eq('conversation_id', req.params.id).neq('id', keepLast.id);
+    const { data: sysMsg } = await supabase.from('messages').insert({
+      conversation_id: req.params.id,
+      role: 'assistant',
+      content: compactText,
+      routed_via: 'Context Compactor',
+      model: 'compact',
+    }).select().single();
+    const { data: updated } = await supabase.from('messages').select('*').eq('conversation_id', req.params.id).order('created_at', { ascending: true });
+    res.json({ ok: true, compacted: true, summaryMessage: sysMsg, messages: updated || [] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/conversations/:id/export', async (req, res) => {
+  try {
+    const [{ data: conv }, { data: msgs }] = await Promise.all([
+      supabase.from('conversations').select('*').eq('id', req.params.id).single(),
+      supabase.from('messages').select('*').eq('conversation_id', req.params.id).order('created_at', { ascending: true }),
+    ]);
+    if (req.query.format === 'json') return res.json({ conversation: conv, messages: msgs || [] });
+    const md = `# ${conv?.title || 'Verdant Conversation'}\n\n` +
+      (msgs || []).map((m) => `## ${m.role === 'user' ? 'User' : 'Verdant'}\n\n${m.content}\n`).join('\n---\n\n');
+    res.json({ filename: `${(conv?.title || 'chat').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.md`, markdown: md });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/messages/:id/feedback', async (req, res) => {
+  const { data, error } = await supabase
+    .from('messages')
+    .update({ feedback: req.body.feedback ?? null })
+    .eq('id', req.params.id)
+    .select()
+    .single();
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
+});
+
+app.post('/api/messages/:id/truncate-from', async (req, res) => {
+  try {
+    const { data: target, error } = await supabase.from('messages').select('*').eq('id', req.params.id).single();
+    if (error || !target) return res.status(404).json({ error: 'Message not found' });
+    const inclusive = req.body.inclusive !== false;
+    let q = supabase.from('messages').delete().eq('conversation_id', target.conversation_id);
+    q = inclusive ? q.gte('created_at', target.created_at) : q.gt('created_at', target.created_at);
+    await q;
+    const { data: remaining } = await supabase
+      .from('messages')
+      .select('*')
+      .eq('conversation_id', target.conversation_id)
+      .order('created_at', { ascending: true });
+    res.json({ ok: true, messages: remaining || [] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ---------- Writing Styles & Prompt Templates & Web Search & Usage ----------
+app.get('/api/styles', async (_req, res) => {
+  const { data, error } = await supabase.from('custom_styles').select('*').order('is_builtin', { ascending: false }).order('created_at', { ascending: true });
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data || []);
+});
+
+app.post('/api/styles', async (req, res) => {
+  try {
+    const name = (req.body.name || 'Custom Style').trim();
+    const slug = req.body.slug || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `style-${Date.now()}`;
+    const { data, error } = await supabase.from('custom_styles').upsert({
+      slug,
+      name,
+      description: req.body.description || '',
+      instructions: req.body.instructions || '',
+      is_builtin: false,
+    }, { onConflict: 'slug' }).select().single();
+    if (error) throw error;
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/styles/:id', async (req, res) => {
+  const { error } = await supabase.from('custom_styles').delete().eq('id', req.params.id).eq('is_builtin', false);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
+app.get('/api/prompts', async (_req, res) => {
+  const { data, error } = await supabase.from('prompt_templates').select('*').order('created_at', { ascending: true });
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data || []);
+});
+
+app.post('/api/prompts', async (req, res) => {
+  try {
+    let slash = (req.body.slash_command || '').trim();
+    if (!slash.startsWith('/')) slash = '/' + slash;
+    const { data, error } = await supabase.from('prompt_templates').upsert({
+      slash_command: slash.toLowerCase().replace(/\s+/g, '-'),
+      title: req.body.title || slash,
+      category: req.body.category || 'custom',
+      prompt: req.body.prompt || '',
+    }, { onConflict: 'slash_command' }).select().single();
+    if (error) throw error;
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/prompts/:id', async (req, res) => {
+  const { error } = await supabase.from('prompt_templates').delete().eq('id', req.params.id);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
+app.post('/api/web/search', async (req, res) => {
+  try {
+    const results = req.body.deep ? await runDeepResearch(req.body.query) : await searchWeb(req.body.query, 6);
+    res.json({ query: req.body.query, results });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/usage', async (_req, res) => {
+  try {
+    const [convs, msgs, runs, arts] = await Promise.all([
+      supabase.from('conversations').select('id', { count: 'exact', head: true }),
+      supabase.from('messages').select('usage,model,routed_via,role'),
+      supabase.from('agent_runs').select('total_tokens,estimated_cost_usd,total_steps'),
+      supabase.from('artifacts').select('id', { count: 'exact', head: true }),
+    ]);
+    let chatTokens = 0;
+    let chatCost = 0;
+    for (const m of msgs.data || []) {
+      chatTokens += (m.usage?.input_tokens || 0) + (m.usage?.output_tokens || 0);
+      chatCost += Number(m.usage?.estimated_cost_usd || 0);
+    }
+    let agentTokens = 0;
+    let agentCost = 0;
+    let agentSteps = 0;
+    for (const r of runs.data || []) {
+      agentTokens += r.total_tokens || 0;
+      agentCost += Number(r.estimated_cost_usd || 0);
+      agentSteps += r.total_steps || 0;
+    }
+    res.json({
+      conversationsCount: convs.count || 0,
+      messagesCount: (msgs.data || []).length,
+      artifactsCount: arts.count || 0,
+      agentRunsCount: (runs.data || []).length,
+      agentStepsCount: agentSteps,
+      totalTokens: chatTokens + agentTokens,
+      chatTokens,
+      agentTokens,
+      totalCostUsd: Number((chatCost + agentCost).toFixed(6)),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.delete('/api/conversations/:id', async (req, res) => {
   const { error } = await supabase.from('conversations').delete().eq('id', req.params.id);
   if (error) return res.status(500).json({ error: error.message });
@@ -393,7 +606,11 @@ app.post('/api/chat/stream', async (req, res) => {
       memoryEnabled = true,
       reaEnabled = true,
       agenticTools = true,
+      webSearchEnabled = false,
+      deepResearch = false,
     } = req.body;
+
+    const streamStartMs = Date.now();
 
     let provider = null;
     if (providerId) {
@@ -432,30 +649,40 @@ app.post('/api/chat/stream', async (req, res) => {
     }).select().single();
     send('user_message', savedUserMsg);
 
-    const [histRes, memRes, projRes] = await Promise.all([
+    const [histRes, memRes, projRes, styleRes] = await Promise.all([
       supabase.from('messages').select('role,content').eq('conversation_id', conversationId).order('created_at', { ascending: true }).limit(24),
       memoryEnabled ? supabase.from('memories').select('*').eq('enabled', true) : Promise.resolve({ data: [] }),
       projectId ? supabase.from('projects').select('*').eq('id', projectId).single() : Promise.resolve({ data: null }),
+      supabase.from('custom_styles').select('*').eq('slug', writingStyle).maybeSingle(),
     ]);
 
+    let webSources = [];
+    if (deepResearch || webSearchEnabled) {
+      const searchLabel = deepResearch ? `Deep Research: ${prompt.slice(0, 60)}` : `Searching web: ${prompt.slice(0, 60)}`;
+      send('tool_step', { actionType: 'web_fetch', title: searchLabel, targetLocation: 'Web Search', openedResource: prompt.slice(0, 60) });
+      try {
+        webSources = deepResearch ? await runDeepResearch(prompt) : await searchWeb(prompt, 5);
+        if (webSources.length > 0) send('sources', { sources: webSources });
+      } catch {}
+    }
+
+    const webEvidenceBlock = webSources.length > 0
+      ? `\n\n[Live Retrieved Web Sources — cite inline as [1], [2], etc.]\n${webSources.map((s, i) => `[${i + 1}] ${s.title} (${s.url})\n${(s.excerpt || s.snippet || '').slice(0, 800)}`).join('\n\n')}`
+      : '';
+
     const history = (histRes.data || []).map((m, idx, arr) =>
-      idx === arr.length - 1 && m.role === 'user' ? { role: 'user', content: userMsgContent } : m,
+      idx === arr.length - 1 && m.role === 'user' ? { role: 'user', content: userMsgContent + webEvidenceBlock } : m,
     );
     const memories = memRes.data || [];
     const project = projRes.data || null;
 
-    const styleGuides = {
-      normal: 'Be clear, warm, thorough, and structured like Claude Max.',
-      concise: 'Be crisp, dense, and concise — zero fluff.',
-      explanatory: 'Explain underlying architecture, trade-offs, and step-by-step reasoning in depth.',
-      architect: 'Respond as a principal systems architect with concrete diagrams, APIs, and code.',
-    };
+    const styleDirective = styleRes?.data?.instructions || 'Be clear, warm, thorough, and structured like Claude Max.';
 
     const systemParts = [
-      'You are Verdant Max (Emerald Claude Desktop), an advanced desktop AI workspace with live tool calling (Workspace FS, Shell Terminal, Live Web Browser, and morluto/rea MCP).',
-      `Style directive: ${styleGuides[writingStyle] || styleGuides.normal}`,
+      'You are Verdant Max (Claude Desktop with Emerald Green design), an advanced desktop AI workspace with live tool calling (Workspace FS, Shell Terminal, Live Web Browser, Web Search, Deep Research, and morluto/rea MCP).',
+      `Style directive (${styleRes?.data?.name || writingStyle}): ${styleDirective}`,
       `Active workspace: ${workspacePath}. Built-in REA repo: /home/user/rea.`,
-      'Use your tools autonomously whenever inspecting files, running commands, browsing live URLs, or analyzing applications with REA. When building interactive UI/dashboards, output complete standalone ```html or ```svg blocks for the live Artifact Drawer.',
+      'Use your tools autonomously whenever inspecting files, running commands, browsing live URLs, or analyzing applications with REA. When building interactive UI/dashboards, output complete standalone ```html, ```svg, ```mermaid, or ```jsx blocks for the live Artifact Drawer.',
     ];
     if (project?.system_prompt) systemParts.push(`Project Instructions (${project.name}): ${project.system_prompt}`);
     if (memories.length > 0) systemParts.push(`Saved User Memories:\n${memories.map((m) => `- [${m.category}] ${m.content}`).join('\n')}`);
@@ -510,7 +737,7 @@ app.post('/api/chat/stream', async (req, res) => {
         fullContent += notice;
 
         const fallback = await runLocalWorkspaceChat({
-          prompt, workspacePath, thinkingBudget, memories, project,
+          prompt, workspacePath, thinkingBudget, memories, project, webSources, deepResearch, attachments,
           onThinking: (c) => { fullThinking += c; send('thinking', { delta: c }); },
           onDelta: (c) => { fullContent += c; send('delta', { delta: c }); },
           onToolStep: async (st) => { toolCallsLog.push(st); send('tool_step', st); },
@@ -524,7 +751,7 @@ app.post('/api/chat/stream', async (req, res) => {
       }
     } else {
       const localRes = await runLocalWorkspaceChat({
-        prompt, workspacePath, thinkingBudget, memories, project,
+        prompt, workspacePath, thinkingBudget, memories, project, webSources, deepResearch, attachments,
         onThinking: (c) => { fullThinking += c; send('thinking', { delta: c }); },
         onDelta: (c) => { fullContent += c; send('delta', { delta: c }); },
         onToolStep: async (st) => { toolCallsLog.push(st); send('tool_step', st); },
@@ -546,11 +773,15 @@ app.post('/api/chat/stream', async (req, res) => {
       }
     }
 
+    const thinkingDurationMs = fullThinking ? Math.max(400, Date.now() - streamStartMs) : 0;
+
     const { data: savedAssistant } = await supabase.from('messages').insert({
       conversation_id: conversationId,
       role: 'assistant',
       content: fullContent,
       thinking: fullThinking,
+      thinking_duration_ms: thinkingDurationMs,
+      sources: webSources,
       routed_via: routedVia,
       model: resolvedModel,
       tool_calls: toolCallsLog,
@@ -559,7 +790,7 @@ app.post('/api/chat/stream', async (req, res) => {
     }).select().single();
 
     await supabase.from('conversations').update({ updated_at: new Date().toISOString() }).eq('id', conversationId);
-    send('done', { message: savedAssistant, artifacts: createdArtifacts, routedVia, model: resolvedModel, usage });
+    send('done', { message: savedAssistant, artifacts: createdArtifacts, sources: webSources, routedVia, model: resolvedModel, usage });
     res.end();
   } catch (err) {
     send('error', { message: err.message });
@@ -572,6 +803,28 @@ app.get('/api/artifacts', async (_req, res) => {
   const { data, error } = await supabase.from('artifacts').select('*').order('updated_at', { ascending: false }).limit(50);
   if (error) return res.status(500).json({ error: error.message });
   res.json(data || []);
+});
+
+app.put('/api/artifacts/:id', async (req, res) => {
+  try {
+    const { data: existing } = await supabase.from('artifacts').select('version').eq('id', req.params.id).single();
+    const nextVersion = (existing?.version || 1) + 1;
+    const { data, error } = await supabase
+      .from('artifacts')
+      .update({
+        title: req.body.title,
+        content: req.body.content,
+        version: nextVersion,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', req.params.id)
+      .select()
+      .single();
+    if (error) throw error;
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.post('/api/artifacts/:id/save-to-workspace', async (req, res) => {

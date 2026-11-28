@@ -742,6 +742,9 @@ export async function runLocalWorkspaceChat({
   thinkingBudget = 'medium',
   memories = [],
   project = null,
+  webSources = [],
+  deepResearch = false,
+  attachments = [],
   onThinking = () => {},
   onDelta = () => {},
   onToolStep = async () => {},
@@ -750,18 +753,24 @@ export async function runLocalWorkspaceChat({
   const lower = prompt.toLowerCase();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const streamText = async (txt) => {
-    const chunks = txt.match(/.{1,20}(\s|$)|\n/g) || [txt];
-    for (const c of chunks) { onDelta(c); await sleep(10); }
+    const chunks = txt.match(/.{1,24}(\s|$)|\n/g) || [txt];
+    for (const c of chunks) { onDelta(c); await sleep(8); }
   };
 
   if (thinkingBudget !== 'off') {
-    const thoughts = `Analyzing request in "${workspacePath}" · ${memories.length} Supabase memories active${project ? ` · Project: "${project.name}"` : ''}. Selecting real tools (Workspace FS, Browser Agent, REA MCP, Artifact Renderer)...`;
-    for (const part of thoughts.match(/.{1,26}/g) || []) { onThinking(part); await sleep(14); }
+    const thoughts = `Analyzing request in "${workspacePath}" · ${memories.length} Supabase memories active${project ? ` · Project: "${project.name}"` : ''}${webSources.length ? ` · ${webSources.length} live web sources gathered` : ''}${attachments.length ? ` · ${attachments.length} attachment(s)` : ''}. Selecting tools and synthesizing response...`;
+    for (const part of thoughts.match(/.{1,28}/g) || []) { onThinking(part); await sleep(10); }
   }
 
   let response = '';
 
-  if (/https?:\/\/[^\s]+/.test(prompt)) {
+  if (webSources.length > 0) {
+    response = `### ${deepResearch ? '🔬 Deep Research Report' : '🌐 Live Web Search Synthesis'} — "${prompt.slice(0, 80)}"\n\nSynthesized across **${webSources.length} live web sources**:\n\n` +
+      webSources.map((s, idx) =>
+        `#### [${idx + 1}] ${s.title}\n- **Source:** [${s.domain}](${s.url})\n${s.headings?.length ? `- **Sections:** ${s.headings.slice(0, 4).join(' · ')}\n` : ''}- **Key Evidence:** ${(s.excerpt || s.snippet || 'Live page verified.').slice(0, 420)}${(s.excerpt || s.snippet || '').length > 420 ? '...' : ''}`
+      ).join('\n\n') +
+      `\n\n---\n*Tip: Connect FreeLLMAPI, Groq, OpenRouter Free, Gemini, Anthropic, or OpenAI in **Settings → LLM Providers** for full LLM synthesis over these live retrieved sources.*`;
+  } else if (/https?:\/\/[^\s]+/.test(prompt)) {
     const url = prompt.match(/https?:\/\/[^\s"'<>]+/)[0];
     await onToolStep({ actionType: 'web_fetch', title: `Browser Subagent visiting ${url}`, targetLocation: url, openedResource: `🌐 ${url}` });
     try {
@@ -803,18 +812,18 @@ ${report.evidence.slice(0, 6).map((e) => `- **\`${e.file}:${e.line}\`** (\`${e.c
 <html lang="en"><head><meta charset="utf-8" /><title>Verdant Live Control Surface</title>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
-  body{font-family:Inter,system-ui,sans-serif;background:#08120d;color:#ecfdf5;padding:28px;min-height:100vh}
+  body{font-family:Inter,system-ui,sans-serif;background:#faf9f5;color:#1a1918;padding:28px;min-height:100vh}
   .shell{max-width:820px;margin:0 auto}
-  .badge{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;background:rgba(16,185,129,.16);border:1px solid rgba(16,185,129,.4);color:#6ee7b7;font-size:12px;font-weight:600}
-  h1{font-size:26px;margin:14px 0 6px} p.sub{color:#8da89a;font-size:14px;margin-bottom:22px}
+  .badge{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;background:#ecfdf5;border:1px solid #a7f3d0;color:#059669;font-size:12px;font-weight:600}
+  h1{font-size:26px;margin:14px 0 6px;color:#141413} p.sub{color:#575652;font-size:14px;margin-bottom:22px}
   .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:22px}
-  .card{background:#102018;border:1px solid #1d3a2c;border-radius:14px;padding:16px}
-  .label{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#6ee7b7}.val{font-size:28px;font-weight:700;margin-top:6px}
-  .bars{background:#102018;border:1px solid #1d3a2c;border-radius:14px;padding:18px}
+  .card{background:#ffffff;border:1px solid #e5e4de;border-radius:14px;padding:16px;box-shadow:0 1px 3px rgba(0,0,0,.04)}
+  .label{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#059669;font-weight:600}.val{font-size:28px;font-weight:700;margin-top:6px;color:#141413}
+  .bars{background:#ffffff;border:1px solid #e5e4de;border-radius:14px;padding:18px;box-shadow:0 1px 3px rgba(0,0,0,.04)}
   .row{display:flex;align-items:center;gap:12px;margin:10px 0;font-size:13px}
-  .row span.name{width:155px;color:#a7f3d0}.track{flex:1;height:10px;background:#091510;border-radius:999px;overflow:hidden}
-  .fill{height:100%;background:linear-gradient(90deg,#059669,#34d399);border-radius:999px;transition:width .5s}
-  button{margin-top:16px;background:#10b981;color:#022c22;border:none;border-radius:10px;padding:10px 18px;font-weight:600;cursor:pointer}
+  .row span.name{width:155px;color:#3f3e3b;font-weight:500}.track{flex:1;height:10px;background:#f0efe9;border-radius:999px;overflow:hidden}
+  .fill{height:100%;background:linear-gradient(90deg,#10b981,#059669);border-radius:999px;transition:width .5s}
+  button{margin-top:16px;background:#10b981;color:#ffffff;border:none;border-radius:10px;padding:10px 18px;font-weight:600;cursor:pointer}
 </style></head>
 <body><div class="shell">
   <div class="badge">● Verdant Live Artifact · Autonomous Tool Loop Active</div>

@@ -270,7 +270,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
                     <span
                       className={`text-[10px] px-1.5 py-0.5 rounded font-mono uppercase shrink-0 ${
                         t.status === 'completed'
-                          ? 'bg-emerald-500/20 text-emerald-300'
+                          ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-400'
                           : t.status === 'running'
                           ? 'bg-amber-500/20 text-amber-300 animate-pulse'
                           : 'v-elevated v-text-muted'
@@ -356,7 +356,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
                   </div>
                   <div className="text-xs v-text">
                     <strong>{pendingStep.title}</strong>
-                    <div className="font-mono text-[11px] text-emerald-300 mt-1">
+                    <div className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400 mt-1">
                       Target: {pendingStep.target_location}
                     </div>
                     <p className="text-[11px] v-text-sub mt-1">{pendingStep.reasoning}</p>
@@ -370,7 +370,7 @@ export const CoworkView: React.FC<CoworkViewProps> = ({
                     </button>
                     <button
                       onClick={() => handleApprove(true, true)}
-                      className="px-3.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs font-medium"
+                      className="px-3.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-700 dark:text-emerald-400 border border-emerald-500/40 text-xs font-medium"
                     >
                       Approve All in Run
                     </button>

@@ -244,7 +244,7 @@ export async function seedDatabaseIfNeeded() {
     const { data: existingSettings } = await supabase.from('app_settings').select('key');
     if (!existingSettings || existingSettings.length === 0) {
       await supabase.from('app_settings').upsert([
-        { key: 'theme', value: { mode: 'dark', accent: 'emerald' } },
+        { key: 'theme', value: { mode: 'light', accent: 'emerald' } },
         { key: 'workspace', value: { path: process.env.DEFAULT_WORKSPACE || '/home/user/workspace', reaPath: process.env.REA_REPO_PATH || '/home/user/rea' } },
         { key: 'cowork', value: { autonomyMode: 'ask_destructive', allowShell: true } },
         { key: 'chat', value: { extendedThinking: true, thinkingBudget: 'medium', webSearch: true, memoryEnabled: true, reaEnabled: true } },

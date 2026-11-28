@@ -2,22 +2,26 @@ import React, { useState } from 'react';
 import {
   MessageSquare,
   Briefcase,
-  TerminalSquare,
+  Terminal,
   Network,
   FolderKanban,
-  Blocks,
-  Brain,
   Sparkles,
+  Brain,
+  Blocks,
   Plus,
   Search,
   Settings,
   Sun,
   Moon,
-  Trash2,
   PanelLeftClose,
   PanelLeftOpen,
-  PlugZap,
-  Database,
+  Trash2,
+  Star,
+  MoreHorizontal,
+  Pencil,
+  Download,
+  Check,
+  X,
 } from 'lucide-react';
 import { AppMode, Conversation, ProviderConfig } from '../types';
 
@@ -33,10 +37,55 @@ interface SidebarProps {
   onSelectConversation: (c: Conversation) => void;
   onNewChat: () => void;
   onDeleteConversation: (id: string) => void;
+  onRenameConversation: (id: string, title: string) => Promise<void>;
+  onTogglePinConversation: (id: string, pinned: boolean) => Promise<void>;
+  onExportConversation: (id: string) => Promise<void>;
   activeProvider: ProviderConfig | undefined;
   onOpenSettings: () => void;
+  onOpenSearch: () => void;
   runningAgentsCount: number;
-  supabaseConnected: boolean;
+  displayName: string;
+}
+
+export const ClaudeEmeraldLogo: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="2.1">
+    <path
+      d="M12 2.5v19M2.5 12h19M5.2 5.2l13.6 13.6M18.8 5.2L5.2 18.8M7.6 3.4l8.8 17.2M16.4 3.4L7.6 20.6"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+function groupConversations(list: Conversation[]) {
+  const starred: Conversation[] = [];
+  const today: Conversation[] = [];
+  const yesterday: Conversation[] = [];
+  const week: Conversation[] = [];
+  const older: Conversation[] = [];
+
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayMs = 86400000;
+
+  for (const c of list) {
+    if (c.pinned) {
+      starred.push(c);
+      continue;
+    }
+    const ts = new Date(c.updated_at || c.created_at).getTime();
+    if (ts >= startOfToday) today.push(c);
+    else if (ts >= startOfToday - dayMs) yesterday.push(c);
+    else if (ts >= startOfToday - 7 * dayMs) week.push(c);
+    else older.push(c);
+  }
+
+  return [
+    { label: 'Starred', items: starred },
+    { label: 'Today', items: today },
+    { label: 'Yesterday', items: yesterday },
+    { label: 'Previous 7 Days', items: week },
+    { label: 'Older', items: older },
+  ].filter((g) => g.items.length > 0);
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -51,264 +100,288 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectConversation,
   onNewChat,
   onDeleteConversation,
+  onRenameConversation,
+  onTogglePinConversation,
+  onExportConversation,
   activeProvider,
   onOpenSettings,
+  onOpenSearch,
   runningAgentsCount,
-  supabaseConnected,
+  displayName,
 }) => {
-  const [search, setSearch] = useState('');
+  const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
 
-  const primaryModes: Array<{ id: AppMode; label: string; icon: React.ReactNode; badge?: number }> = [
-    { id: 'chat', label: 'Chat', icon: <MessageSquare className="w-4 h-4" /> },
-    { id: 'cowork', label: 'Cowork', icon: <Briefcase className="w-4 h-4" /> },
-    { id: 'code', label: 'Code', icon: <TerminalSquare className="w-4 h-4" /> },
-    { id: 'agents', label: 'Agents', icon: <Network className="w-4 h-4" />, badge: runningAgentsCount },
-  ];
-
-  const workspaceTabs: Array<{ id: AppMode; label: string; icon: React.ReactNode }> = [
+  const primaryNav: Array<{ id: AppMode; label: string; icon: React.ReactNode; badge?: string }> = [
+    { id: 'chat', label: 'Chats', icon: <MessageSquare className="w-4 h-4" /> },
     { id: 'projects', label: 'Projects', icon: <FolderKanban className="w-4 h-4" /> },
     { id: 'artifacts', label: 'Artifacts', icon: <Sparkles className="w-4 h-4" /> },
+    { id: 'cowork', label: 'Cowork', icon: <Briefcase className="w-4 h-4" /> },
+    { id: 'code', label: 'Code', icon: <Terminal className="w-4 h-4" /> },
+    {
+      id: 'agents',
+      label: 'Agents',
+      icon: <Network className="w-4 h-4" />,
+      badge: runningAgentsCount > 0 ? String(runningAgentsCount) : undefined,
+    },
     { id: 'mcp', label: 'MCP & REA', icon: <Blocks className="w-4 h-4" /> },
     { id: 'memory', label: 'Memory', icon: <Brain className="w-4 h-4" /> },
   ];
 
-  const filteredConvs = conversations.filter((c) =>
-    !search.trim() || c.title.toLowerCase().includes(search.toLowerCase()),
-  );
+  const groups = groupConversations(conversations);
 
-  if (collapsed) {
-    return (
-      <aside className="w-16 shrink-0 v-rail border-r flex flex-col items-center py-3 gap-2 select-none">
-        <button
-          onClick={() => setCollapsed(false)}
-          title="Expand Sidebar"
-          className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 flex items-center justify-center transition"
-        >
-          <PanelLeftOpen className="w-5 h-5" />
-        </button>
-        <button
-          onClick={onNewChat}
-          title="New Chat"
-          className="w-10 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center transition shadow-sm"
-        >
-          <Plus className="w-5 h-5" />
-        </button>
-        <div className="w-8 h-px bg-emerald-500/20 my-1" />
-        {primaryModes.map((m) => (
-          <button
-            key={m.id}
-            onClick={() => setMode(m.id)}
-            title={m.label}
-            className={`relative w-10 h-10 rounded-xl flex items-center justify-center transition ${
-              mode === m.id
-                ? 'bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/40'
-                : 'v-text-sub hover:bg-emerald-500/10'
-            }`}
-          >
-            {m.icon}
-            {m.badge && m.badge > 0 ? (
-              <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
-            ) : null}
-          </button>
-        ))}
-        <div className="flex-1" />
-        <button
-          onClick={toggleTheme}
-          title="Toggle Theme"
-          className="w-10 h-10 rounded-xl v-text-sub hover:bg-emerald-500/10 flex items-center justify-center"
-        >
-          {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-        </button>
-        <button
-          onClick={onOpenSettings}
-          title="FreeLLMAPI & Providers"
-          className="w-10 h-10 rounded-xl v-text-sub hover:bg-emerald-500/10 flex items-center justify-center"
-        >
-          <Settings className="w-4 h-4" />
-        </button>
-      </aside>
-    );
-  }
+  const commitRename = async () => {
+    if (editingId && editDraft.trim()) {
+      await onRenameConversation(editingId, editDraft.trim());
+    }
+    setEditingId(null);
+  };
 
   return (
-    <aside className="w-[272px] shrink-0 v-rail border-r flex flex-col h-full select-none">
-      {/* Brand Top Header */}
-      <div className="px-3.5 pt-3.5 pb-2.5 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-400 to-emerald-700 flex items-center justify-center shadow-md shadow-emerald-950/40">
-            <svg viewBox="0 0 24 24" className="w-5 h-5 text-white" fill="none" stroke="currentColor" strokeWidth="2.1">
-              <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4" strokeLinecap="round" />
-            </svg>
-          </div>
-          <div>
-            <div className="flex items-center gap-1.5">
-              <span className="font-serif font-semibold text-base tracking-tight v-text">Verdant</span>
-              <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                MAX
-              </span>
-            </div>
-            <p className="text-[10px] v-text-muted leading-none mt-0.5">Emerald Claude Desktop</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-1">
-          <button
-            onClick={toggleTheme}
-            title={theme === 'dark' ? 'Switch to Light Sage' : 'Switch to Dark Emerald'}
-            className="p-1.5 rounded-lg v-text-muted hover:text-emerald-400 hover:bg-emerald-500/10 transition"
-          >
-            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+    <aside
+      className={`h-full v-rail border-r v-border flex flex-col transition-all duration-200 shrink-0 select-none ${
+        collapsed ? 'w-[60px]' : 'w-[262px]'
+      }`}
+      onClick={() => menuOpenId && setMenuOpenId(null)}
+    >
+      {/* Top Claude Brand Header */}
+      <div className="h-12 px-3 flex items-center justify-between shrink-0">
+        {!collapsed && (
+          <button onClick={onNewChat} className="flex items-center gap-2 group">
+            <ClaudeEmeraldLogo className="w-5 h-5 text-emerald-600 dark:text-emerald-400 transition-transform group-hover:rotate-12" />
+            <span className="font-serif text-[19px] font-medium tracking-tight v-text">Verdant</span>
           </button>
-          <button
-            onClick={() => setCollapsed(true)}
-            title="Collapse Sidebar"
-            className="p-1.5 rounded-lg v-text-muted hover:text-emerald-400 hover:bg-emerald-500/10 transition"
-          >
-            <PanelLeftClose className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Primary 4-Mode Claude Desktop Switcher (Chat · Cowork · Code · Agents) */}
-      <div className="px-3 pb-2">
-        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl v-surface border">
-          {primaryModes.map((m) => {
-            const active = mode === m.id;
-            return (
-              <button
-                key={m.id}
-                onClick={() => setMode(m.id)}
-                className={`relative flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-medium transition ${
-                  active
-                    ? 'bg-emerald-600 text-white shadow-sm shadow-emerald-950/30'
-                    : 'v-text-sub hover:bg-emerald-500/10 hover:text-emerald-400'
-                }`}
-              >
-                {m.icon}
-                <span>{m.label}</span>
-                {m.badge && m.badge > 0 ? (
-                  <span className="ml-0.5 flex h-2 w-2 relative">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-200 opacity-75" />
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-300" />
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* New Chat Button */}
-      <div className="px-3 pb-2">
+        )}
         <button
-          onClick={onNewChat}
-          className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/25 text-xs font-semibold transition"
+          onClick={() => setCollapsed(!collapsed)}
+          className="p-1.5 rounded-lg v-text-muted hover:v-text hover:bg-black/5 dark:hover:bg-white/5 transition"
+          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         >
-          <Plus className="w-4 h-4" />
-          New Chat
+          {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
         </button>
       </div>
 
-      {/* Secondary Claude Max Navigation (Projects, Artifacts, MCP & REA, Memory) */}
-      <div className="px-3 pb-2 space-y-0.5">
-        {workspaceTabs.map((t) => (
+      {/* Primary Action: + New Chat (Emerald replaces Claude Orange!) + Search ⌘K */}
+      <div className="px-2.5 pb-2 space-y-1.5 shrink-0">
+        <button
+          onClick={onNewChat}
+          className={`w-full flex items-center gap-2 rounded-xl font-medium text-[13px] transition ${
+            collapsed
+              ? 'justify-center p-2 bg-emerald-600 hover:bg-emerald-700 text-white'
+              : 'px-2.5 py-2 hover:bg-black/[0.04] dark:hover:bg-white/[0.05] v-text'
+          }`}
+          title="New chat (⌘N)"
+        >
+          <span className="w-6 h-6 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center shrink-0 shadow-sm">
+            <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+          </span>
+          {!collapsed && <span className="font-medium">New chat</span>}
+        </button>
+
+        {!collapsed && (
           <button
-            key={t.id}
-            onClick={() => setMode(t.id)}
-            className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition ${
-              mode === t.id
-                ? 'bg-emerald-500/15 text-emerald-400'
-                : 'v-text-sub hover:bg-emerald-500/10 hover:text-emerald-300'
-            }`}
+            onClick={onOpenSearch}
+            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl v-surface border v-border hover:v-border-strong text-xs v-text-muted transition"
           >
-            {t.icon}
-            <span>{t.label}</span>
-            {t.id === 'mcp' && (
-              <span className="ml-auto text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-mono">
-                REA
-              </span>
-            )}
+            <span className="flex items-center gap-2">
+              <Search className="w-3.5 h-3.5" />
+              Search
+            </span>
+            <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded v-rail border v-border">⌘K</kbd>
           </button>
-        ))}
-      </div>
-
-      <div className="mx-3 my-1.5 h-px bg-emerald-500/15" />
-
-      {/* Recent Conversations */}
-      <div className="px-3 pb-1.5 flex items-center gap-1.5">
-        <div className="relative flex-1">
-          <Search className="w-3.5 h-3.5 v-text-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search chats..."
-            className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg v-surface border outline-none focus:border-emerald-500/60 v-text placeholder:text-emerald-500/40"
-          />
-        </div>
-      </div>
-
-      <div className="flex-1 overflow-y-auto px-2 pb-2 space-y-0.5">
-        <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider v-text-muted">
-          Recents ({filteredConvs.length})
-        </div>
-        {filteredConvs.length === 0 ? (
-          <div className="px-3 py-4 text-xs v-text-muted text-center">
-            No conversations yet. Start a chat!
-          </div>
-        ) : (
-          filteredConvs.map((c) => {
-            const selected = mode === 'chat' && activeConversationId === c.id;
-            return (
-              <div
-                key={c.id}
-                onClick={() => onSelectConversation(c)}
-                className={`group flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs cursor-pointer transition ${
-                  selected
-                    ? 'bg-emerald-500/18 text-emerald-300 font-medium'
-                    : 'v-text-sub hover:bg-emerald-500/10'
-                }`}
-              >
-                <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-70" />
-                <span className="truncate flex-1">{c.title}</span>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteConversation(c.id);
-                  }}
-                  title="Delete chat"
-                  className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-red-500/20 hover:text-red-400 transition"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              </div>
-            );
-          })
         )}
       </div>
 
-      {/* Bottom Gateway / FreeLLMAPI & Supabase Status Card */}
-      <div className="p-2.5 border-t v-border space-y-1.5">
-        <button
-          onClick={onOpenSettings}
-          className="w-full text-left p-2.5 rounded-xl v-surface border hover:border-emerald-500/50 transition group"
-        >
-          <div className="flex items-center justify-between mb-1">
-            <span className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-400">
-              <PlugZap className="w-3.5 h-3.5" />
-              {activeProvider?.kind === 'freellmapi' ? 'FreeLLMAPI Gateway' : 'LLM Provider'}
-            </span>
-            <Settings className="w-3.5 h-3.5 v-text-muted group-hover:text-emerald-400 transition" />
+      {/* Clean Claude Navigation Items */}
+      <nav className="px-2 pb-2 space-y-0.5 shrink-0">
+        {primaryNav.map((item) => {
+          const active = mode === item.id;
+          return (
+            <button
+              key={item.id}
+              onClick={() => setMode(item.id)}
+              title={collapsed ? item.label : undefined}
+              className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] transition ${
+                collapsed ? 'justify-center' : ''
+              } ${
+                active
+                  ? 'bg-black/[0.06] dark:bg-white/[0.08] v-text font-medium'
+                  : 'v-text-sub hover:bg-black/[0.04] dark:hover:bg-white/[0.05] hover:v-text'
+              }`}
+            >
+              <span className={active ? 'text-emerald-600 dark:text-emerald-400' : 'v-text-muted'}>
+                {item.icon}
+              </span>
+              {!collapsed && <span className="flex-1 text-left truncate">{item.label}</span>}
+              {!collapsed && item.badge && (
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-600 text-white">
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Time-Grouped Conversations (Starred, Today, Yesterday, 7 Days, Older) */}
+      {!collapsed ? (
+        <div className="flex-1 overflow-y-auto px-2 pt-2 border-t v-border space-y-3">
+          {groups.length === 0 ? (
+            <div className="px-2.5 py-4 text-xs v-text-muted">Your recent chats will appear here.</div>
+          ) : (
+            groups.map((grp) => (
+              <div key={grp.label} className="space-y-0.5">
+                <div className="px-2.5 pb-0.5 text-[11px] font-medium v-text-muted flex items-center gap-1">
+                  {grp.label === 'Starred' && <Star className="w-3 h-3 text-emerald-600 fill-emerald-600" />}
+                  {grp.label}
+                </div>
+                {grp.items.map((c) => {
+                  const isActive = c.id === activeConversationId && mode === 'chat';
+                  const isEditing = editingId === c.id;
+                  return (
+                    <div
+                      key={c.id}
+                      onClick={() => !isEditing && onSelectConversation(c)}
+                      className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12.5px] cursor-pointer transition ${
+                        isActive
+                          ? 'bg-black/[0.07] dark:bg-white/[0.09] v-text font-medium'
+                          : 'v-text-sub hover:bg-black/[0.04] dark:hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      {isEditing ? (
+                        <div className="flex-1 flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            autoFocus
+                            value={editDraft}
+                            onChange={(e) => setEditDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') commitRename();
+                              if (e.key === 'Escape') setEditingId(null);
+                            }}
+                            className="flex-1 min-w-0 px-1.5 py-0.5 rounded v-surface border border-emerald-500 text-xs v-text outline-none"
+                          />
+                          <button onClick={commitRename} className="p-0.5 text-emerald-600"><Check className="w-3.5 h-3.5" /></button>
+                          <button onClick={() => setEditingId(null)} className="p-0.5 v-text-muted"><X className="w-3.5 h-3.5" /></button>
+                        </div>
+                      ) : (
+                        <>
+                          <span className="truncate flex-1">{c.title}</span>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setMenuOpenId(menuOpenId === c.id ? null : c.id);
+                            }}
+                            className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 v-text-muted transition"
+                            title="Chat options"
+                          >
+                            <MoreHorizontal className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+
+                      {menuOpenId === c.id && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute right-2 top-8 z-30 w-40 rounded-xl v-surface border v-border shadow-lg py-1 text-xs"
+                        >
+                          <button
+                            onClick={() => {
+                              onTogglePinConversation(c.id, !c.pinned);
+                              setMenuOpenId(null);
+                            }}
+                            className="w-full px-3 py-1.5 text-left hover:bg-black/5 dark:hover:bg-white/5 v-text flex items-center gap-2"
+                          >
+                            <Star className={`w-3.5 h-3.5 ${c.pinned ? 'text-emerald-600 fill-emerald-600' : 'v-text-muted'}`} />
+                            {c.pinned ? 'Unstar' : 'Star'}
+                          </button>
+                          <button
+                            onClick={() => {
+                              setEditingId(c.id);
+                              setEditDraft(c.title);
+                              setMenuOpenId(null);
+                            }}
+                            className="w-full px-3 py-1.5 text-left hover:bg-black/5 dark:hover:bg-white/5 v-text flex items-center gap-2"
+                          >
+                            <Pencil className="w-3.5 h-3.5 v-text-muted" /> Rename
+                          </button>
+                          <button
+                            onClick={() => {
+                              onExportConversation(c.id);
+                              setMenuOpenId(null);
+                            }}
+                            className="w-full px-3 py-1.5 text-left hover:bg-black/5 dark:hover:bg-white/5 v-text flex items-center gap-2"
+                          >
+                            <Download className="w-3.5 h-3.5 v-text-muted" /> Export .md
+                          </button>
+                          <div className="my-1 border-t v-border" />
+                          <button
+                            onClick={() => {
+                              onDeleteConversation(c.id);
+                              setMenuOpenId(null);
+                            }}
+                            className="w-full px-3 py-1.5 text-left hover:bg-red-500/10 text-red-600 dark:text-red-400 flex items-center gap-2"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Delete
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ))
+          )}
+        </div>
+      ) : (
+        <div className="flex-1" />
+      )}
+
+      {/* Authentic Claude User Profile & Settings Footer */}
+      <div className="p-2 border-t v-border shrink-0">
+        {collapsed ? (
+          <div className="flex flex-col items-center gap-1.5">
+            <button onClick={toggleTheme} className="p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 v-text-sub" title="Toggle appearance">
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <button onClick={onOpenSettings} className="p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 v-text-sub" title="Settings">
+              <Settings className="w-4 h-4" />
+            </button>
           </div>
-          <div className="text-xs font-medium v-text truncate">
-            {activeProvider?.name || 'Verdant Local Engine'}
+        ) : (
+          <div className="flex items-center gap-2 px-2 py-1.5 rounded-xl hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition">
+            <button onClick={onOpenSettings} className="flex items-center gap-2.5 flex-1 min-w-0 text-left">
+              <div className="w-7 h-7 rounded-full bg-emerald-600 text-white text-xs font-semibold flex items-center justify-center shrink-0">
+                {(displayName || 'U')[0].toUpperCase()}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-medium v-text truncate">{displayName || 'User'}</span>
+                  <span className="px-1.5 py-0.2 rounded text-[9.5px] font-semibold bg-emerald-600/12 text-emerald-700 dark:text-emerald-400 border border-emerald-600/25">
+                    Max
+                  </span>
+                </div>
+                <div className="text-[10.5px] v-text-muted truncate">
+                  {activeProvider ? `${activeProvider.name.split(' ')[0]} · ${activeProvider.default_model}` : 'Configure LLM'}
+                </div>
+              </div>
+            </button>
+            <button
+              onClick={toggleTheme}
+              title={theme === 'dark' ? 'Switch to Crisp White (Light)' : 'Switch to Dark mode'}
+              className="p-1.5 rounded-lg v-text-muted hover:v-text hover:bg-black/5 dark:hover:bg-white/10 transition"
+            >
+              {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              onClick={onOpenSettings}
+              title="Settings, Styles & Providers"
+              className="p-1.5 rounded-lg v-text-muted hover:v-text hover:bg-black/5 dark:hover:bg-white/10 transition"
+            >
+              <Settings className="w-3.5 h-3.5" />
+            </button>
           </div>
-          <div className="flex items-center justify-between mt-1 text-[10px] v-text-muted font-mono">
-            <span className="truncate max-w-[140px]">{activeProvider?.default_model || 'auto'}</span>
-            <span className="flex items-center gap-1 text-emerald-400">
-              <Database className="w-2.5 h-2.5" />
-              {supabaseConnected ? 'Synced' : 'Local'}
-            </span>
-          </div>
-        </button>
+        )}
       </div>
     </aside>
   );
