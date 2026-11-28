@@ -1,0 +1,922 @@
+import express from 'express';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { v4 as uuidv4 } from 'uuid';
+
+import { supabase, seedDatabaseIfNeeded } from './db.mjs';
+import {
+  testProviderConnection,
+  detectLocalGateways,
+  streamExternalLLM,
+  runLocalWorkspaceChat,
+} from './providers.mjs';
+import {
+  listDirectoryTree,
+  readWorkspaceFile,
+  writeWorkspaceFile,
+  editWorkspaceFile,
+  searchCodebase,
+  runShellCommand,
+  getGitInfo,
+  webFetchUrl,
+} from './tools.mjs';
+import { reaDoctor, reaInspectApplication, reaCaptureEvidence } from './reaBridge.mjs';
+import {
+  launchMultiAgentRun,
+  subscribeToRun,
+  subscribeGlobal,
+  pauseRun,
+  resumeRun,
+  resolveApproval,
+  listPendingApprovals,
+} from './agentEngine.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
+
+const app = express();
+const PORT = Number(process.env.PORT || 4173);
+
+app.use(cors({ origin: true, credentials: true }));
+app.use(express.json({ limit: '15mb' }));
+
+// Extract fenced code blocks or <antArtifact> tags as live Artifacts
+function extractArtifactsFromMarkdown(markdown) {
+  const artifacts = [];
+  const fenceRegex = /```(html|svg|jsx|tsx|mermaid|python|javascript|typescript|json|css)\n([\s\S]*?)```/gi;
+  let match;
+  let idx = 0;
+  while ((match = fenceRegex.exec(markdown)) !== null) {
+    const lang = match[1].toLowerCase();
+    const content = match[2].trim();
+    if (content.length < 40) continue;
+    idx++;
+    let type = 'code';
+    if (lang === 'html') type = 'html';
+    else if (lang === 'svg') type = 'svg';
+    else if (lang === 'jsx' || lang === 'tsx') type = 'react';
+    else if (lang === 'mermaid') type = 'mermaid';
+    artifacts.push({
+      title: type === 'html' ? `Interactive Preview #${idx}` : type === 'svg' ? `Vector Graphic #${idx}` : `${lang.toUpperCase()} Artifact #${idx}`,
+      artifact_type: type,
+      language: lang,
+      content,
+    });
+  }
+  return artifacts;
+}
+
+// ---------- Health & Bootstrap ----------
+app.get('/api/health', async (_req, res) => {
+  const rea = await reaDoctor();
+  let dbConnected = false;
+  if (supabase) {
+    const { error } = await supabase.from('provider_configs').select('id').limit(1);
+    dbConnected = !error;
+  }
+  res.json({
+    ok: true,
+    app: 'Verdant Claude Desktop Max',
+    supabaseConnected: dbConnected,
+    supabaseProject: 'verdant-claude-desktop',
+    reaInstalled: rea.installed,
+    reaVersion: rea.version,
+    defaultWorkspace: process.env.DEFAULT_WORKSPACE || '/home/user/workspace',
+  });
+});
+
+app.get('/api/bootstrap', async (_req, res) => {
+  try {
+    if (!supabase) return res.status(500).json({ error: 'Supabase not configured' });
+    const [
+      providersRes,
+      settingsRes,
+      projectsRes,
+      conversationsRes,
+      memoriesRes,
+      mcpRes,
+      tasksRes,
+      runsRes,
+      artifactsRes,
+      reaDoc,
+    ] = await Promise.all([
+      supabase.from('provider_configs').select('*').order('created_at', { ascending: true }),
+      supabase.from('app_settings').select('*'),
+      supabase.from('projects').select('*').order('created_at', { ascending: false }),
+      supabase.from('conversations').select('*').order('updated_at', { ascending: false }).limit(60),
+      supabase.from('memories').select('*').order('created_at', { ascending: false }),
+      supabase.from('mcp_servers').select('*').order('created_at', { ascending: true }),
+      supabase.from('cowork_tasks').select('*').order('created_at', { ascending: false }),
+      supabase.from('agent_runs').select('*').order('started_at', { ascending: false }).limit(25),
+      supabase.from('artifacts').select('*').order('updated_at', { ascending: false }).limit(40),
+      reaDoctor(),
+    ]);
+
+    const settingsMap = {};
+    for (const row of settingsRes.data || []) settingsMap[row.key] = row.value;
+
+    res.json({
+      providers: providersRes.data || [],
+      settings: settingsMap,
+      projects: projectsRes.data || [],
+      conversations: conversationsRes.data || [],
+      memories: memoriesRes.data || [],
+      mcpServers: mcpRes.data || [],
+      coworkTasks: tasksRes.data || [],
+      agentRuns: runsRes.data || [],
+      artifacts: artifactsRes.data || [],
+      pendingApprovals: listPendingApprovals(),
+      rea: reaDoc,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ---------- Settings ----------
+app.put('/api/settings/:key', async (req, res) => {
+  try {
+    const { key } = req.params;
+    const { value } = req.body;
+    const { data, error } = await supabase
+      .from('app_settings')
+      .upsert({ key, value, updated_at: new Date().toISOString() }, { onConflict: 'key' })
+      .select()
+      .single();
+    if (error) throw error;
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ---------- Providers & FreeLLMAPI Gateway ----------
+app.get('/api/providers', async (_req, res) => {
+  const { data, error } = await supabase.from('provider_configs').select('*').order('created_at', { ascending: true });
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
+});
+
+app.put('/api/providers/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const patch = { ...req.body, updated_at: new Date().toISOString() };
+    delete patch.id;
+    const { data, error } = await supabase
+      .from('provider_configs')
+      .update(patch)
+      .eq('id', id)
+      .select()
+      .single();
+    if (error) throw error;
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/providers', async (req, res) => {
+  try {
+    const id = req.body.id || `custom_${Date.now()}`;
+    const row = {
+      id,
+      name: req.body.name || 'Custom Gateway',
+      kind: req.body.kind || 'custom',
+      wire_protocol: req.body.wire_protocol || 'openai',
+      base_url: req.body.base_url || '',
+      api_key: req.body.api_key || '',
+      auth_scheme: req.body.auth_scheme || 'bearer',
+      default_model: req.body.default_model || 'auto',
+      models: req.body.models || ['auto'],
+      is_active: false,
+      extra_headers: req.body.extra_headers || {},
+    };
+    const { data, error } = await supabase.from('provider_configs').upsert(row, { onConflict: 'id' }).select().single();
+    if (error) throw error;
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/providers/:id/activate', async (req, res) => {
+  try {
+    const { id } = req.params;
+    await supabase.from('provider_configs').update({ is_active: false }).neq('id', id);
+    const { data, error } = await supabase
+      .from('provider_configs')
+      .update({ is_active: true, updated_at: new Date().toISOString() })
+      .eq('id', id)
+      .select()
+      .single();
+    if (error) throw error;
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/providers/:id/test', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { data: saved } = await supabase.from('provider_configs').select('*').eq('id', id).single();
+    const provider = { ...(saved || {}), ...(req.body || {}) };
+    const result = await testProviderConnection(provider);
+    if (result.ok && result.models?.length > 0 && saved) {
+      await supabase.from('provider_configs').update({ models: result.models, updated_at: new Date().toISOString() }).eq('id', id);
+    }
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, message: err.message });
+  }
+});
+
+app.get('/api/providers/detect-local', async (_req, res) => {
+  const results = await detectLocalGateways();
+  res.json({ gateways: results });
+});
+
+// ---------- Projects ----------
+app.post('/api/projects', async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('projects').insert({
+      name: req.body.name || 'Untitled Project',
+      description: req.body.description || '',
+      system_prompt: req.body.system_prompt || '',
+      color: req.body.color || '#10b981',
+      workspace_path: req.body.workspace_path || '/home/user/workspace',
+      knowledge_files: req.body.knowledge_files || [],
+    }).select().single();
+    if (error) throw error;
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/projects/:id', async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from('projects')
+      .update({ ...req.body, updated_at: new Date().toISOString() })
+      .eq('id', req.params.id)
+      .select()
+      .single();
+    if (error) throw error;
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/projects/:id', async (req, res) => {
+  const { error } = await supabase.from('projects').delete().eq('id', req.params.id);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
+// ---------- Memories ----------
+app.post('/api/memories', async (req, res) => {
+  const { data, error } = await supabase.from('memories').insert({
+    category: req.body.category || 'general',
+    content: req.body.content,
+    source: req.body.source || 'user',
+    enabled: req.body.enabled !== false,
+  }).select().single();
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
+});
+
+app.put('/api/memories/:id', async (req, res) => {
+  const { data, error } = await supabase.from('memories').update(req.body).eq('id', req.params.id).select().single();
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
+});
+
+app.delete('/api/memories/:id', async (req, res) => {
+  const { error } = await supabase.from('memories').delete().eq('id', req.params.id);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
+// ---------- Conversations & Messages ----------
+app.post('/api/conversations', async (req, res) => {
+  const { data, error } = await supabase.from('conversations').insert({
+    title: req.body.title || 'New Conversation',
+    mode: req.body.mode || 'chat',
+    project_id: req.body.project_id || null,
+    provider_id: req.body.provider_id || 'local_engine',
+    model: req.body.model || 'auto',
+    writing_style: req.body.writing_style || 'normal',
+    thinking_budget: req.body.thinking_budget || 'medium',
+  }).select().single();
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
+});
+
+app.put('/api/conversations/:id', async (req, res) => {
+  const { data, error } = await supabase
+    .from('conversations')
+    .update({ ...req.body, updated_at: new Date().toISOString() })
+    .eq('id', req.params.id)
+    .select()
+    .single();
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
+});
+
+app.delete('/api/conversations/:id', async (req, res) => {
+  const { error } = await supabase.from('conversations').delete().eq('id', req.params.id);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
+app.get('/api/conversations/:id/messages', async (req, res) => {
+  const { data, error } = await supabase
+    .from('messages')
+    .select('*')
+    .eq('conversation_id', req.params.id)
+    .order('created_at', { ascending: true });
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data || []);
+});
+
+// ---------- Real Streaming Chat (SSE) ----------
+app.post('/api/chat/stream', async (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const send = (event, data) => {
+    try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch {}
+  };
+
+  try {
+    let {
+      conversationId,
+      prompt,
+      providerId,
+      model,
+      projectId,
+      writingStyle = 'normal',
+      thinkingBudget = 'medium',
+      workspacePath = '/home/user/workspace',
+      attachments = [],
+      memoryEnabled = true,
+      reaEnabled = true,
+    } = req.body;
+
+    // Load active provider
+    let provider = null;
+    if (providerId) {
+      const { data } = await supabase.from('provider_configs').select('*').eq('id', providerId).single();
+      provider = data;
+    }
+    if (!provider) {
+      const { data } = await supabase.from('provider_configs').select('*').eq('is_active', true).limit(1).single();
+      provider = data;
+    }
+
+    // Create conversation if needed
+    if (!conversationId) {
+      const title = prompt.trim().slice(0, 58) || 'New Conversation';
+      const { data: conv } = await supabase.from('conversations').insert({
+        title,
+        mode: 'chat',
+        project_id: projectId || null,
+        provider_id: provider?.id || 'local_engine',
+        model: model || provider?.default_model || 'auto',
+        writing_style: writingStyle,
+        thinking_budget: thinkingBudget,
+      }).select().single();
+      conversationId = conv.id;
+      send('conversation', conv);
+    }
+
+    // Persist user message
+    const userMsgContent = attachments.length > 0
+      ? `${prompt}\n\n[Attached Context]\n${attachments.map((a) => `--- ${a.name} ---\n${(a.content || '').slice(0, 4000)}`).join('\n')}`
+      : prompt;
+
+    const { data: savedUserMsg } = await supabase.from('messages').insert({
+      conversation_id: conversationId,
+      role: 'user',
+      content: prompt,
+      attachments,
+    }).select().single();
+    send('user_message', savedUserMsg);
+
+    // Load conversation history, memories, project context
+    const [histRes, memRes, projRes] = await Promise.all([
+      supabase.from('messages').select('role,content').eq('conversation_id', conversationId).order('created_at', { ascending: true }).limit(24),
+      memoryEnabled ? supabase.from('memories').select('*').eq('enabled', true) : Promise.resolve({ data: [] }),
+      projectId ? supabase.from('projects').select('*').eq('id', projectId).single() : Promise.resolve({ data: null }),
+    ]);
+
+    const history = (histRes.data || []).map((m, idx, arr) =>
+      idx === arr.length - 1 && m.role === 'user' ? { role: 'user', content: userMsgContent } : m,
+    );
+    const memories = memRes.data || [];
+    const project = projRes.data || null;
+
+    // Build rich system prompt
+    const styleGuides = {
+      normal: 'Be clear, warm, thorough, and structured like Claude Max.',
+      concise: 'Be crisp, dense, and concise — zero fluff.',
+      explanatory: 'Explain underlying architecture, trade-offs, and step-by-step reasoning in depth.',
+      formal: 'Use crisp executive technical tone.',
+      architect: 'Respond as a principal systems architect with concrete diagrams, APIs, and code.',
+    };
+
+    const systemParts = [
+      'You are Verdant Max (Emerald Claude Desktop), an advanced desktop AI workspace with Artifacts, Projects, Memory, Cowork, Claude Code, and built-in morluto/rea MCP tools.',
+      `Style directive: ${styleGuides[writingStyle] || styleGuides.normal}`,
+      `Active local workspace: ${workspacePath}. Built-in REA repo: /home/user/rea.`,
+      'When asked to build interactive UI, dashboards, SVGs, or diagrams, emit a complete standalone fenced ```html or ```svg code block so Verdant renders it live in the Artifact Drawer.',
+    ];
+    if (project?.system_prompt) systemParts.push(`Project Instructions (${project.name}): ${project.system_prompt}`);
+    if (memories.length > 0) {
+      systemParts.push(`Saved User Memories:\n${memories.map((m) => `- [${m.category}] ${m.content}`).join('\n')}`);
+    }
+    const systemPrompt = systemParts.join('\n\n');
+
+    const toolCallsLog = [];
+    const createdArtifacts = [];
+    let fullContent = '';
+    let fullThinking = '';
+    let routedVia = '';
+    let resolvedModel = model || provider?.default_model || 'auto';
+    let usage = {};
+
+    const useExternal = provider && provider.kind !== 'local_engine' && provider.wire_protocol !== 'local' && provider.base_url;
+
+    if (useExternal) {
+      // Optional automatic REA context enrichment if user mentions REA and reaEnabled
+      if (reaEnabled && /\brea\b|morluto|electron ipc|reverse engineer/i.test(prompt)) {
+        send('tool_step', { actionType: 'rea_inspect', title: 'REA MCP pre-flight inspection (/home/user/rea)', targetLocation: '/home/user/rea' });
+        const rep = await reaInspectApplication('/home/user/rea');
+        toolCallsLog.push({ tool: 'rea:analyze-javascript-application', target: '/home/user/rea', summary: rep.summary });
+        history[history.length - 1] = {
+          role: 'user',
+          content: `${history[history.length - 1].content}\n\n[Live REA MCP Observation of /home/user/rea]\n${JSON.stringify({ manifest: rep.manifest, summary: rep.summary, topImports: rep.topImports.slice(0, 8), sampleEvidence: rep.evidence.slice(0, 5) })}`,
+        };
+      }
+
+      try {
+        const result = await streamExternalLLM({
+          provider,
+          model: resolvedModel,
+          systemPrompt,
+          messages: history,
+          thinkingBudget,
+          onThinking: (chunk) => {
+            fullThinking += chunk;
+            send('thinking', { delta: chunk });
+          },
+          onDelta: (chunk) => {
+            fullContent += chunk;
+            send('delta', { delta: chunk });
+          },
+          onMeta: (meta) => {
+            if (meta.routedVia) routedVia = meta.routedVia;
+            if (meta.model) resolvedModel = meta.model;
+            send('meta', meta);
+          },
+        });
+        fullContent = result.content || fullContent;
+        fullThinking = result.thinking || fullThinking;
+        routedVia = result.routedVia || provider.name;
+        resolvedModel = result.model || resolvedModel;
+        usage = result.usage || {};
+      } catch (extErr) {
+        // Clear, actionable error & graceful notice (never silent!)
+        const notice = `> **Gateway Connection Notice (\`${provider.name}\`):** Could not reach \`${provider.base_url}\` — ${extErr.message}\n>\n> *Tip: If FreeLLMAPI is running on your local computer at \`http://127.0.0.1:31415\`, run Verdant locally or via the included Electron desktop wrapper (or expose FreeLLMAPI via a tunnel URL), or switch to **Verdant Built-in Workspace Agent** / a cloud free-tier key (OpenRouter / Groq / Gemini) in Settings.*\n\n---\n\n`;
+        send('delta', { delta: notice });
+        fullContent += notice;
+
+        const fallback = await runLocalWorkspaceChat({
+          prompt,
+          workspacePath,
+          thinkingBudget,
+          memories,
+          project,
+          onThinking: (chunk) => { fullThinking += chunk; send('thinking', { delta: chunk }); },
+          onDelta: (chunk) => { fullContent += chunk; send('delta', { delta: chunk }); },
+          onToolStep: async (st) => { toolCallsLog.push(st); send('tool_step', st); },
+          onArtifact: async (art) => {
+            const { data: savedArt } = await supabase.from('artifacts').insert({ conversation_id: conversationId, ...art }).select().single();
+            if (savedArt) { createdArtifacts.push(savedArt); send('artifact', savedArt); }
+          },
+        });
+        routedVia = `${provider.name} (unreachable) → Local Workspace Fallback`;
+        usage = fallback.usage;
+      }
+    } else {
+      const localRes = await runLocalWorkspaceChat({
+        prompt,
+        workspacePath,
+        thinkingBudget,
+        memories,
+        project,
+        onThinking: (chunk) => { fullThinking += chunk; send('thinking', { delta: chunk }); },
+        onDelta: (chunk) => { fullContent += chunk; send('delta', { delta: chunk }); },
+        onToolStep: async (st) => { toolCallsLog.push(st); send('tool_step', st); },
+        onArtifact: async (art) => {
+          const { data: savedArt } = await supabase.from('artifacts').insert({ conversation_id: conversationId, ...art }).select().single();
+          if (savedArt) { createdArtifacts.push(savedArt); send('artifact', savedArt); }
+        },
+      });
+      routedVia = localRes.routedVia;
+      resolvedModel = localRes.model;
+      usage = localRes.usage;
+    }
+
+    // Auto-extract any fenced HTML/SVG/code artifacts from external LLM output
+    if (createdArtifacts.length === 0 && fullContent) {
+      const extracted = extractArtifactsFromMarkdown(fullContent);
+      for (const art of extracted.slice(0, 2)) {
+        const { data: savedArt } = await supabase.from('artifacts').insert({ conversation_id: conversationId, ...art }).select().single();
+        if (savedArt) {
+          createdArtifacts.push(savedArt);
+          send('artifact', savedArt);
+        }
+      }
+    }
+
+    const { data: savedAssistant } = await supabase.from('messages').insert({
+      conversation_id: conversationId,
+      role: 'assistant',
+      content: fullContent,
+      thinking: fullThinking,
+      routed_via: routedVia,
+      model: resolvedModel,
+      tool_calls: toolCallsLog,
+      artifacts: createdArtifacts.map((a) => ({ id: a.id, title: a.title, artifact_type: a.artifact_type, language: a.language })),
+      usage,
+    }).select().single();
+
+    await supabase.from('conversations').update({ updated_at: new Date().toISOString() }).eq('id', conversationId);
+    send('done', { message: savedAssistant, artifacts: createdArtifacts, routedVia, model: resolvedModel });
+    res.end();
+  } catch (err) {
+    send('error', { message: err.message });
+    res.end();
+  }
+});
+
+// ---------- Artifacts ----------
+app.get('/api/artifacts', async (_req, res) => {
+  const { data, error } = await supabase.from('artifacts').select('*').order('updated_at', { ascending: false }).limit(50);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data || []);
+});
+
+app.post('/api/artifacts/:id/save-to-workspace', async (req, res) => {
+  try {
+    const { data: art, error } = await supabase.from('artifacts').select('*').eq('id', req.params.id).single();
+    if (error || !art) return res.status(404).json({ error: 'Artifact not found' });
+    const workspacePath = req.body.workspacePath || '/home/user/workspace';
+    const extMap = { html: 'html', svg: 'svg', react: 'tsx', mermaid: 'mmd', code: art.language || 'txt' };
+    const ext = extMap[art.artifact_type] || 'txt';
+    const fileName = req.body.fileName || `${art.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.${ext}`;
+    const result = await writeWorkspaceFile(fileName, art.content, workspacePath);
+    await supabase.from('artifacts').update({ file_path: result.path, updated_at: new Date().toISOString() }).eq('id', art.id);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ---------- Workspace / Claude Code Endpoints ----------
+app.get('/api/workspace/tree', async (req, res) => {
+  try {
+    const dir = req.query.path || '/home/user/workspace';
+    const depth = Math.min(4, Number(req.query.depth || 3));
+    const tree = await listDirectoryTree(String(dir), depth);
+    res.json(tree);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/workspace/file', async (req, res) => {
+  try {
+    const filePath = String(req.query.path || '');
+    const startLine = Number(req.query.start || 1);
+    const endLine = Number(req.query.end || 1000);
+    const file = await readWorkspaceFile(filePath, startLine, endLine);
+    res.json(file);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/workspace/file', async (req, res) => {
+  try {
+    const { path: filePath, content, baseDir } = req.body;
+    const result = await writeWorkspaceFile(filePath, content, baseDir);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/workspace/edit', async (req, res) => {
+  try {
+    const { path: filePath, oldText, newText, baseDir } = req.body;
+    const result = await editWorkspaceFile(filePath, oldText, newText, baseDir);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/workspace/search', async (req, res) => {
+  try {
+    const dir = String(req.query.path || '/home/user/workspace');
+    const q = String(req.query.q || '');
+    const result = await searchCodebase(dir, q);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/workspace/git', async (req, res) => {
+  try {
+    const cwd = String(req.query.path || '/home/user/rea');
+    const info = await getGitInfo(cwd);
+    res.json(info);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/terminal/exec', async (req, res) => {
+  try {
+    const { command, cwd = '/home/user/workspace' } = req.body;
+    if (!command) return res.status(400).json({ error: 'command required' });
+    const result = await runShellCommand(command, cwd, 15000);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/web/fetch', async (req, res) => {
+  try {
+    const result = await webFetchUrl(req.body.url);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ---------- Cowork Autonomous Tasks ----------
+app.get('/api/cowork/tasks', async (_req, res) => {
+  const { data, error } = await supabase.from('cowork_tasks').select('*').order('created_at', { ascending: false });
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data || []);
+});
+
+app.post('/api/cowork/tasks', async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('cowork_tasks').insert({
+      title: req.body.title || 'New Cowork Task',
+      goal: req.body.goal || '',
+      workspace_path: req.body.workspace_path || '/home/user/workspace',
+      status: 'queued',
+      autonomy_mode: req.body.autonomy_mode || 'ask_destructive',
+      schedule_label: req.body.schedule_label || 'On demand',
+      plan: req.body.plan || [
+        { id: 'p1', title: 'Explore workspace & read context files', status: 'pending' },
+        { id: 'p2', title: 'Run REA / codebase analysis', status: 'pending' },
+        { id: 'p3', title: 'Draft & write deliverable to workspace', status: 'pending' },
+        { id: 'p4', title: 'Verify outputs & summarize', status: 'pending' },
+      ],
+      files_touched: [],
+    }).select().single();
+    if (error) throw error;
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/cowork/tasks/:id', async (req, res) => {
+  const { error } = await supabase.from('cowork_tasks').delete().eq('id', req.params.id);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
+app.post('/api/cowork/tasks/:id/run', async (req, res) => {
+  try {
+    const { data: task, error } = await supabase.from('cowork_tasks').select('*').eq('id', req.params.id).single();
+    if (error || !task) return res.status(404).json({ error: 'Task not found' });
+
+    const { data: activeProvider } = await supabase.from('provider_configs').select('*').eq('is_active', true).limit(1).single();
+
+    await supabase.from('cowork_tasks').update({ status: 'running', updated_at: new Date().toISOString() }).eq('id', task.id);
+
+    const run = await launchMultiAgentRun({
+      title: `Cowork: ${task.title}`,
+      mission: task.goal,
+      mode: 'cowork',
+      workspacePath: task.workspace_path || '/home/user/workspace',
+      targetInspectPath: task.goal.includes('/home/user/rea') || task.goal.toLowerCase().includes('rea')
+        ? '/home/user/rea'
+        : task.workspace_path || '/home/user/workspace',
+      provider: activeProvider,
+      model: activeProvider?.default_model || 'auto',
+      autonomyMode: req.body.autonomyMode || task.autonomy_mode || 'ask_destructive',
+      roster: ['orchestrator', 'explorer', 'rea_analyst', 'coder', 'verifier', 'reviewer'],
+      coworkTaskId: task.id,
+    });
+
+    await supabase.from('cowork_tasks').update({ agent_run_id: run.id }).eq('id', task.id);
+    res.json({ ok: true, task, run });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ---------- Multi-Agent Runs & Live Step-by-Step SSE Stream ----------
+app.get('/api/agents/runs', async (_req, res) => {
+  const { data, error } = await supabase.from('agent_runs').select('*').order('started_at', { ascending: false }).limit(30);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data || []);
+});
+
+app.get('/api/agents/runs/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [runRes, nodesRes, stepsRes] = await Promise.all([
+      supabase.from('agent_runs').select('*').eq('id', id).single(),
+      supabase.from('agent_nodes').select('*').eq('run_id', id).order('started_at', { ascending: true }),
+      supabase.from('agent_steps').select('*').eq('run_id', id).order('step_index', { ascending: true }),
+    ]);
+    if (runRes.error) return res.status(404).json({ error: 'Run not found' });
+    res.json({
+      run: runRes.data,
+      nodes: nodesRes.data || [],
+      steps: stepsRes.data || [],
+      pendingApprovals: listPendingApprovals(id),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/agents/runs', async (req, res) => {
+  try {
+    const {
+      title,
+      mission,
+      mode = 'agents',
+      workspacePath = '/home/user/workspace',
+      targetInspectPath = '/home/user/rea',
+      autonomyMode = 'autonomous',
+      roster,
+      providerId,
+      model,
+    } = req.body;
+
+    let provider = null;
+    if (providerId) {
+      const { data } = await supabase.from('provider_configs').select('*').eq('id', providerId).single();
+      provider = data;
+    } else {
+      const { data } = await supabase.from('provider_configs').select('*').eq('is_active', true).limit(1).single();
+      provider = data;
+    }
+
+    const run = await launchMultiAgentRun({
+      title: title || (mission || 'Multi-Agent Swarm Mission').slice(0, 72),
+      mission: mission || 'Inspect /home/user/rea with REA MCP, scan workspace files, write an audit summary, and verify with shell checks.',
+      mode,
+      workspacePath,
+      targetInspectPath,
+      provider,
+      model: model || provider?.default_model || 'auto',
+      autonomyMode,
+      roster: Array.isArray(roster) && roster.length ? roster : ['orchestrator', 'explorer', 'rea_analyst', 'coder', 'verifier', 'reviewer'],
+    });
+    res.json(run);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/agents/runs/:id/stream', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  res.write(`event: connected\ndata: ${JSON.stringify({ runId: req.params.id })}\n\n`);
+  const unsub = subscribeToRun(req.params.id, res);
+  const keepalive = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 15000);
+  req.on('close', () => {
+    clearInterval(keepalive);
+    unsub();
+  });
+});
+
+app.get('/api/agents/stream', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  res.write(`event: connected\ndata: ${JSON.stringify({ global: true })}\n\n`);
+  const unsub = subscribeGlobal(res);
+  const keepalive = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 15000);
+  req.on('close', () => {
+    clearInterval(keepalive);
+    unsub();
+  });
+});
+
+app.post('/api/agents/runs/:id/pause', (req, res) => res.json(pauseRun(req.params.id)));
+app.post('/api/agents/runs/:id/resume', (req, res) => res.json(resumeRun(req.params.id)));
+app.post('/api/agents/steps/:stepId/approve', (req, res) => {
+  const { approved = true, approveAll = false } = req.body || {};
+  res.json(resolveApproval(req.params.stepId, approved, approveAll));
+});
+
+// ---------- MCP Servers & Built-in REA Bridge ----------
+app.get('/api/mcp/servers', async (_req, res) => {
+  const { data, error } = await supabase.from('mcp_servers').select('*').order('created_at', { ascending: true });
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data || []);
+});
+
+app.post('/api/mcp/servers', async (req, res) => {
+  const id = req.body.id || `mcp_${Date.now()}`;
+  const { data, error } = await supabase.from('mcp_servers').upsert({
+    id,
+    name: req.body.name || 'Custom MCP Server',
+    description: req.body.description || '',
+    transport: req.body.transport || 'http',
+    command: req.body.command || '',
+    args: req.body.args || [],
+    url: req.body.url || '',
+    enabled: req.body.enabled !== false,
+    builtin: false,
+    tool_families: req.body.tool_families || ['custom'],
+    status: 'ready',
+  }, { onConflict: 'id' }).select().single();
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
+});
+
+app.put('/api/mcp/servers/:id', async (req, res) => {
+  const { data, error } = await supabase.from('mcp_servers').update(req.body).eq('id', req.params.id).select().single();
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
+});
+
+app.delete('/api/mcp/servers/:id', async (req, res) => {
+  const { error } = await supabase.from('mcp_servers').delete().eq('id', req.params.id);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
+app.get('/api/rea/doctor', async (_req, res) => {
+  res.json(await reaDoctor());
+});
+
+app.post('/api/rea/inspect', async (req, res) => {
+  try {
+    const target = req.body.targetPath || '/home/user/rea';
+    const report = await reaInspectApplication(target);
+    res.json(report);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/rea/evidence', async (req, res) => {
+  try {
+    const { filePath, startLine, endLine, claim } = req.body;
+    const ev = await reaCaptureEvidence(filePath, startLine, endLine, claim);
+    res.json(ev);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Serve built static frontend if running in Electron / production
+const distPath = path.resolve(__dirname, '../dist');
+app.use(express.static(distPath));
+
+async function start() {
+  const seedStatus = await seedDatabaseIfNeeded();
+  console.log('[verdant-api] Seed check:', JSON.stringify(seedStatus));
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`[verdant-api] Running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+start();

@@ -1,0 +1,39 @@
+{
+  "name": "verdant-claude-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Verdant — Emerald Claude Desktop Max Clone with Cowork, Claude Code, Multi-Agent Live Inspector, FreeLLMAPI Gateway & REA MCP Integration",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c green,cyan \"node server/index.mjs\" \"vite --host 0.0.0.0 --port 5173\"",
+    "dev:server": "node server/index.mjs",
+    "dev:web": "vite --host 0.0.0.0 --port 5173",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 5173",
+    "electron:dev": "ELECTRON_DEV=1 electron .",
+    "electron:build": "vite build && electron-builder --config electron/electron-builder.json"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.4",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-markdown": "^9.0.3",
+    "remark-gfm": "^4.0.1",
+    "uuid": "^11.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^9.1.2",
+    "postcss": "^8.5.3",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.1"
+  }
+}
